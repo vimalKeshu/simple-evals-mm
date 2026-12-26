@@ -11,6 +11,7 @@ import pytest
 import requests
 from PIL import Image
 
+from scripts import stockmark_recovery as recovery
 from scripts import vlm_suite as suite
 from simple_evals_mm import datalock, dataset_admin, sources
 from simple_evals_mm.dataset import get_dataset
@@ -121,6 +122,74 @@ def test_resume_after_missing_pdf(stockmark, data_lock):
     files[URL] = doc
     assert suite.prepare({NAME: 220})["ready"]
     assert calls[URL] == 2 and calls[OTHER] == 1 and renders == [1, 1, 2]
+
+
+def test_recover_reviewed_copy_offline(stockmark, data_lock, capsys):
+    files, calls, renders, root = stockmark
+    doc = files[URL]
+    files[URL] = b"<html>moved</html>"
+    before = data_lock.read_bytes()
+    with pytest.raises(ValueError, match="expected a PDF"):
+        suite.prepare({NAME: 220})
+    assert recovery.main([]) == 0
+    out = capsys.readouterr().out
+    assert "2025.pdf" in out and "p. 1  Q0" in out and "p. 2  Q1" in out and OTHER not in out
+    folder = root / "recovery"
+    folder.mkdir()
+    source = folder / "2025.pdf"
+    source.write_bytes(doc)
+    dest = root / "pdfs" / (hashlib.sha256(URL.encode()).hexdigest() + ".pdf")
+    assert recovery.main([]) == 0
+    assert not dest.exists() and renders == [1, 1, 2]
+    assert recovery.main(["--apply"]) == 0
+    source.write_bytes(files[OTHER])
+    assert recovery.main(["--apply"]) == 0
+    assert dest.read_bytes() == doc and data_lock.read_bytes() == before
+    assert suite.prepare({NAME: 220})["ready"]
+    assert suite.prepare({NAME: 220}, verify=True)["ready"]
+    assert calls == Counter({k: 1 for k in files})
+    assert datalock.expected_source(URL)["sha256"] == hashlib.sha256(doc).hexdigest()
+
+
+def test_recovery_rejects_wrong_copy(stockmark, data_lock, tmp_path, monkeypatch, capsys):
+    files, calls, _, root = stockmark
+    suite.prepare({NAME: 220})
+    before = data_lock.read_bytes()
+    dest = root / "pdfs" / (hashlib.sha256(URL.encode()).hexdigest() + ".pdf")
+    dest.unlink()
+    doc = files[URL]
+    files[URL] = b"<html>removed</html>"
+    with pytest.raises(ValueError, match="expected a PDF"):
+        suite.prepare({NAME: 220})
+    args = ["--pdf-dir", str(tmp_path), "--apply"]
+    source = tmp_path / "2025.pdf"
+    for content, message in ((files[URL], "expected a PDF"), (files[OTHER], "SHA-256 differs")):
+        source.write_bytes(content)
+        assert recovery.main(args) == 1
+        assert message in capsys.readouterr().err and not dest.exists()
+    source.write_bytes(doc)
+    monkeypatch.setattr(pdf, "_poppler", lambda args: None)
+    assert recovery.main(args) == 1
+    assert "no page" in capsys.readouterr().err and not dest.exists()
+    assert data_lock.read_bytes() == before and calls[URL] == 2
+
+
+def test_recovery_ambiguous_filenames(stockmark, tmp_path):
+    files, _, _, root = stockmark
+    other = "https://example.org/other/2025.pdf"
+    files[URLS] += other.encode() + b"\n"
+    doc = files[URL]
+    files[URL] = b"not a PDF"
+    with pytest.raises(ValueError, match="expected a PDF"):
+        suite.prepare({NAME: 220})
+    args = ["--pdf-dir", str(tmp_path), "--apply"]
+    source = tmp_path / "2025.pdf"
+    source.write_bytes(doc)
+    key = hashlib.sha256(URL.encode()).hexdigest()
+    dest = root / "pdfs" / f"{key}.pdf"
+    assert recovery.main(args) == 0 and not dest.exists()
+    source.rename(tmp_path / dest.name)
+    assert recovery.main(args) == 0 and dest.read_bytes() == doc
 
 
 def test_transient_failure_retry(stockmark):

@@ -37,7 +37,9 @@ WILD = ("jawildtext_dense", "jawildtext_receipt", "jawildtext_handwriting")
 
 def selection(group: str, slides: str = "stockmark", datasets=None) -> dict:
     suite = dict(SUITES[group])
-    if slides == "mirror" and STOCKMARK in suite:
+    if slides == "skip":
+        suite.pop(STOCKMARK, None)
+    elif slides == "mirror" and STOCKMARK in suite:
         suite.pop(STOCKMARK)
         suite[MIRROR] = 216
     if datasets:
@@ -68,11 +70,11 @@ def generate(args, suite: dict) -> int:
 
 
 def grade(job: str, group: str, judge: str | None, slides: str = "stockmark", *,
-          judge_base_url: str | None = None, judge_api_key_name: str | None = None) -> int:
+          judge_base_url: str | None = None, judge_api_key_name: str | None = None, datasets=None) -> int:
     options = {"--judge-model": judge, "--judge-base-url": judge_base_url, "--judge-api-key-name": judge_api_key_name}
     if (group == "rules" and any(v is not None for v in options.values())) or (group != "rules" and not judge):
         raise ValueError("use --judge only for qa and dense, where it is required")
-    suite = selection(group, slides)
+    suite = selection(group, slides, datasets)
     missing = set(suite) - set(JobStore.from_path(job).datasets())
     if missing:
         raise ValueError(f"{job} lacks datasets {sorted(missing)}")
@@ -243,10 +245,9 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     for command in ("plan", "prepare", "verify", "generate", "grade", "report"):
         p = sub.add_parser(command)
-        p.add_argument("--slides", choices=("stockmark", "mirror"), default="stockmark",
-                       help="original Stockmark PDFs (220) or previous llm-jp mirror (216)")
-        if command in ("plan", "prepare", "verify"):
-            p.add_argument("-d", "--dataset", action="append", help="limit to named datasets, comma separated")
+        p.add_argument("--slides", choices=("stockmark", "mirror", "skip"), default="stockmark",
+                       help="original Stockmark PDFs (220), llm-jp mirror (216), or skip the slide dataset")
+        p.add_argument("-d", "--dataset", action="append", help="limit to named datasets, comma separated")
         if command in ("prepare", "verify"):
             p.add_argument("--output", type=Path, help="readiness JSON (default SEM_DATA_DIR/vlm-readiness.json)")
         if command == "grade":
@@ -272,7 +273,7 @@ def main(argv=None):
             p.add_argument("candidate", nargs="?")
             p.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
-    suite = selection(args.suite, args.slides, getattr(args, "dataset", None))
+    suite = selection(args.suite, args.slides, args.dataset)
     if args.command == "plan":
         for name, count in suite.items():
             entry = datalock.entry(name) or {}
@@ -280,7 +281,8 @@ def main(argv=None):
             state = ("locked" if entry.get("n_tasks") == count and entry.get("tasks_sha256")
                      and entry.get("revision") == ds.revision else "prepare")
             print(f"{name:28s} {count:5}  {'judge' if ds.needs_judge else 'rule ':5}  {state}")
-        print(f"{len(suite)} datasets, {sum(suite.values())} questions per pass")
+        label = "dataset" if len(suite) == 1 else "datasets"
+        print(f"{len(suite)} {label}, {sum(suite.values())} questions per pass")
     elif args.command in ("prepare", "verify"):
         prepare(suite, verify=args.command == "verify", output=args.output)
     elif args.command == "generate":
@@ -288,7 +290,7 @@ def main(argv=None):
             return generate(args, suite)
     elif args.command == "grade":
         with sources.cache_only():
-            return grade(args.job, args.suite, args.judge_model, args.slides,
+            return grade(args.job, args.suite, args.judge_model, args.slides, datasets=args.dataset,
                          judge_base_url=args.judge_base_url, judge_api_key_name=args.judge_api_key_name)
     else:
         doc = report([args.baseline] + ([args.candidate] if args.candidate else []), suite)

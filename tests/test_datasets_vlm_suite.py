@@ -325,6 +325,33 @@ def test_mirror_selection_and_plan(capsys):
         suite.main(["prepare", "--suite", "rules", "-d", "jdocqa"])
 
 
+def test_defer_slides(capsys, monkeypatch, tmp_path):
+    skip = ["--slides", "skip"]
+    assert suite.main(["plan", *skip]) == 0
+    assert "18 datasets, 24931 questions" in capsys.readouterr().out
+    assert suite.selection("rules", "skip") == suite.RULES
+    assert suite.selection("dense", "skip") == suite.DENSE
+    assert suite.STOCKMARK in suite.selection("all")
+    with pytest.raises(ValueError, match="not in selected suite"):
+        suite.main(["prepare", *skip, "-d", suite.STOCKMARK])
+    jobs = []
+    monkeypatch.setattr(cli, "main", lambda argv: jobs.append(argv) or 0)
+    output = tmp_path / "report.json"
+    monkeypatch.setattr(suite, "report", lambda paths, datasets: datasets)
+    for options, names in [(skip, [d for d in suite.SUITES["all"] if d != suite.STOCKMARK]),
+                           (["-d", suite.STOCKMARK], [suite.STOCKMARK])]:
+        assert suite.main(["generate", "--model", "vllm/example", "--server", "s.json",
+                           "--job-name", "example", *options]) == 0
+        argv = jobs.pop()
+        assert argv[argv.index("-d") + 1].split(",") == names
+        monkeypatch.setattr(suite.JobStore, "datasets", lambda self: names)
+        assert suite.main(["grade", "jobs/example", "--suite", "qa", "--judge", "sglang/judge", *options]) == 0
+        argv = jobs.pop()
+        assert argv[argv.index("-d") + 1].split(",") == [d for d in names if d in suite.QA]
+        assert suite.main(["report", "jobs/example", "--output", str(output), *options]) == 0
+        assert list(json.loads(output.read_text())) == names
+
+
 def test_offline_guards(tmp_path, monkeypatch):
     from simple_evals_mm.errors import SetupError
 

@@ -76,8 +76,9 @@ and mirrored slide splits named `train` reserved for evaluation.
 
 The default `businessslidevqa_stockmark` uses the 220 questions published by
 [Stockmark](https://github.com/stockmarkteam/business-slide-questions).
-To prepare only the slides, use the dataset filter. Filters also work for
-`plan` and `verify` and accept comma-separated IDs.
+To prepare only the slides, use the dataset filter. All six commands accept
+`-d` with comma-separated IDs from the selected suite. Use `--suite qa`
+when grading only the slides.
 
 ```bash
 python scripts/vlm_suite.py prepare -d businessslidevqa_stockmark
@@ -104,6 +105,62 @@ permitted. Run the same command again. A changed PDF, unresolved page or
 different render cannot silently replace locked data. Keep original PDFs and
 rendered pages out of Git and public job exports. Preserve the prepared images
 across machines because different Poppler or font versions can change pixels.
+
+### Recover missing publisher PDFs
+
+After a failed preparation, list the missing documents, expected filenames,
+page numbers and questions. This reads cached metadata offline.
+
+```bash
+python scripts/stockmark_recovery.py
+```
+
+Obtain the original editions from authorized sources. Save them with the listed
+filenames in the printed `recovery/` directory, or use `--pdf-dir` for a separate
+directory. A filename shared by multiple sources uses the original URL's SHA-256
+and a `.pdf` suffix. Check the staged copies without installing them.
+
+```bash
+python scripts/stockmark_recovery.py --pdf-dir ~/reviewed-slides
+```
+
+The check validates the PDF structure, any known hashes and the ability to render
+each requested page. Before the first lock there may be no trusted hash. Compare
+each requested page with its question and check the report title and date.
+Remove any uncertain copies from the staging directory. Import the matching
+files only after that review.
+
+```bash
+python scripts/stockmark_recovery.py --pdf-dir ~/reviewed-slides --apply
+```
+
+Import leaves existing cached files, the manifest and the dataset lock intact.
+It can install individual valid copies even if others fail. Rerun `prepare`
+for the slides to update the manifest and render the missing pages. Only the
+complete 220-question set can be locked. Verify it offline after preparation.
+
+```bash
+python scripts/vlm_suite.py verify -d businessslidevqa_stockmark
+```
+
+### Run other datasets while resolving missing sources
+
+Add `--slides skip` at every step to run the 18 other datasets (24,931 questions).
+Use separate readiness files to retain the full-suite diagnostic report.
+
+```bash
+python scripts/vlm_suite.py prepare --slides skip --output "$SEM_DATA_DIR/ready-18.json"
+```
+
+Confirm that all 18 can be loaded offline.
+
+```bash
+python scripts/vlm_suite.py verify --slides skip --output "$SEM_DATA_DIR/check-18.json"
+```
+
+Keep the same selection for generation, grading and reporting. After recovery,
+run `-d businessslidevqa_stockmark` under a different job name. Without an
+explicit slide option the full suite still requires all 220 questions.
 
 For historical runs using the 216-question llm-jp mirror, add `--slides mirror`
 to each command, including `generate`, `grade` and `report`. It requires mirror

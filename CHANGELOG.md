@@ -7,6 +7,10 @@ version does not decide whether two results are comparable: `sem jobs compare` d
 
 ## Unreleased
 
+- Inspect and restore reviewed Stockmark PDFs offline with `scripts/stockmark_recovery.py`.
+  The VLM suite accepts `--slides skip` to defer the slide dataset and `-d` at every step
+  to run selected datasets separately. The default still requires all 220 Stockmark questions.
+
 - Keep all JaWildText receipt and handwriting rows when image IDs repeat.
   Later occurrences receive unique task IDs in the pinned split order.
 
