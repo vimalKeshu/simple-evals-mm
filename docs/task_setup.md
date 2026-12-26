@@ -10,6 +10,12 @@ The data is pinned by `datasets.lock` ([Data locks and snapshots](datasets/data-
 refused before the first model call unless `--allow-data-mismatch` (recorded; the leaderboard does not accept such
 jobs).
 
+## Stockmark BusinessSlideVQA
+
+The 220-question `businessslidevqa_stockmark` needs Poppler on the preparation machine and
+access to the public PDF URLs. See [preparation and offline checks](datasets/japanese-vlm.md#original-businessslidevqa).
+The separate 216-question `businessslidevqa` requires access to the llm-jp mirror.
+
 ## Where the data lives
 
 Every dataset keeps its data under one data directory: `data/` in the checkout, or the directory `SEM_DATA_DIR`

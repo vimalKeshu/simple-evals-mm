@@ -14,24 +14,101 @@ question counts, scoring methods and lock status. This step runs offline.
 python scripts/vimal_benchmarks.py plan
 ```
 
-A full pass has 25,147 questions. Ten rule-based datasets cover 20,461 questions
-and nine judge-based datasets cover 4,686. The `ready` label identifies a
-complete lock entry. Local data availability is checked at load time.
+A full pass has 25,151 questions. Ten rule-based datasets cover 20,461 questions
+and nine judge-based datasets cover 4,690. A plan marked `locked` has an
+expected digest. Run `verify` to check local availability.
 
-Six new data selections need task digests built from the real downloads.
-The other five new protocols inherit exactly the tasks, file hashes and revisions
-of their parent datasets. Prepare the pending entries on a networked machine.
+### Prepare the data
+
+Choose a data directory with room for the source documents, extracted images
+and annotations. The default is the ignored `data/` directory in the checkout.
+Keep the same `SEM_DATA_DIR` and Hugging Face cache (`HF_HOME`) between commands.
+
+```bash
+export SEM_DATA_DIR="$HOME/datasets/jp-vlm-benchmarks"
+```
+
+For the default Stockmark slides install Poppler on the preparation host.
+On macOS use Homebrew.
+
+```bash
+brew install poppler
+```
+
+On Debian or Ubuntu install the utilities package.
+
+```bash
+sudo apt install poppler-utils
+```
+
+Run the following command on a connected machine. It loads all 19 selections,
+including those that already have locks. It checks counts, unique IDs, references,
+prompt construction, image decoding, declared files and task digests.
+No model or judge is needed.
 
 ```bash
 python scripts/vimal_benchmarks.py prepare
 ```
 
-This uses SEM's lock builder, checks the expected counts and revisions, and
-writes the lock only if all pending datasets succeed. Existing lock entries are
-preserved. Review and commit the resulting change to
-`src/simple_evals_mm/datasets.lock.json` before running. Re-sync the editable
-install after a commit. Keep the JaWildText and slide splits named `train`
-reserved for evaluation.
+Seven selections need initial locks. Only missing entries are added and only
+when the whole selection passes. A failed run retains completed downloads for
+the next attempt. Inspect `$SEM_DATA_DIR/vimal-readiness.json` for each
+dataset's status, expected and observed counts, image counts and errors.
+A `validated` row still needs a committed lock. After success review and
+commit the change to `src/simple_evals_mm/datasets.lock.json` and run
+`uv sync --frozen` again. A subsequent prepare checks the existing hashes.
+
+To check the selected data without fetching any sources, run this on the
+evaluation host. The command exits with an error for missing locks, unavailable
+inputs or a digest mismatch. It leaves the lock unchanged. Use `--output`
+on either command to save separate readiness reports.
+
+```bash
+python scripts/vimal_benchmarks.py verify
+```
+
+Generation and regrading use cached dataset inputs. For a separate compute
+host, make the prepared data and the pinned Hugging Face datasets cache
+available there in accordance with each dataset's terms. Keep the JaWildText
+and mirrored slide splits named `train` reserved for evaluation.
+
+### Original BusinessSlideVQA
+
+The default `businessslidevqa_stockmark` uses the 220 questions published by
+[Stockmark](https://github.com/stockmarkteam/business-slide-questions).
+To prepare only the slides, use the dataset filter. Filters also work for
+`plan` and `verify` and accept comma-separated IDs.
+
+```bash
+python scripts/vimal_benchmarks.py prepare -d businessslidevqa_stockmark
+```
+
+On first use the loader resolves the Stockmark GitHub commit, downloads
+`vqa.json` and `pdf_urls.txt` at that commit and records the immutable URLs
+and file hashes in the proposed lock. Subsequent machines reuse that commit.
+Under `$SEM_DATA_DIR/businessslidevqa_stockmark/` the loader keeps the following files.
+
+| Path | Contents |
+|---|---|
+| `metadata/`, `revision.json` | Original questions, source URLs and initial commit |
+| `pdfs/` | Publisher PDFs cached by URL hash, validated against content hashes |
+| `images/` | Only the requested pages, rendered as PNG with Poppler at 200 DPI |
+| `manifest.json` | Source and page hashes, page numbers, question IDs, image sizes and renderer version |
+| `failed.json` | Download and rendering errors and missing pages with affected question IDs |
+
+The loader matches each filename's document hash against the SHA-256 of its URL
+and uses the one-based page number. It retries transient HTTP errors up to
+three attempts. Completed files are reused and interrupted files restart.
+If a URL breaks, inspect the failures and restore a verified copy where
+permitted. Run the same command again. A changed PDF, unresolved page or
+different render cannot silently replace locked data. Keep original PDFs and
+rendered pages out of Git and public job exports. Preserve the prepared images
+across machines because different Poppler or font versions can change pixels.
+
+For historical runs using the 216-question llm-jp mirror, add `--slides mirror`
+to each command, including `generate`, `grade` and `report`. It requires mirror
+access and changes the suite total to 25,147. No automatic fallback occurs.
+Scores from these two question sets must be reported separately.
 
 ## Generate
 
@@ -122,7 +199,8 @@ It measures sensitivity to presentation, which can include layout and resolution
 | IDs | Definition |
 |---|---|
 | `ccocrjavqa`, `heronbench`, `jamultiimage`, `javlmbench`, `jdocqa`, `jgraphqa` | Existing JAMMEval refined short-answer datasets with SEM's binary judge. |
-| `businessslidevqa`, `hakushobench` | Existing 216-question mirrored slide set and Direct HakushoBench. The [original slides](https://github.com/stockmarkteam/business-slide-questions) list 220 questions. |
+| `businessslidevqa_stockmark` | Original 220 questions, one rendered slide per question, SEM Japanese short-answer prompt and binary judge. |
+| `businessslidevqa`, `hakushobench` | Optional 216-question slide mirror and Direct HakushoBench respectively. |
 | `cvqaja_direct` | Direct Japanese option prompt, no judge fallback. |
 | `mechaja_v2_full` | [MECHA-ja v2 test](https://huggingface.co/datasets/llm-jp/MECHA-ja), including 70 multi-answer items. Match the set of selected letters exactly, rejecting duplicates. |
 | `jmmmu_verified`, `jmmmu_pro_ja` | [JMMMU-Pro](https://huggingface.co/datasets/JMMMU/JMMMU-Pro) standard and vision configurations respectively. Vision gets the composite image and a generic instruction only. |

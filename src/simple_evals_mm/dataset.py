@@ -31,6 +31,7 @@ from simple_evals_mm.models import Message, Task, VerifierResult
 # name -> "module:Class" (lazy) or the class itself (tests register fakes)
 # Display names (official benchmark names) for reports such as `sem jobs parity`; the dataset key is the fallback.
 DATASET_LABELS: dict[str, str] = {
+    "businessslidevqa_stockmark": "BusinessSlideVQA (Stockmark PDFs)",
     "cvqaja_direct": "CVQA-JA-Refined (direct)",
     "jmmmu_verified": "JMMMU verified 2025-12",
     "jmmmu_pro_ja": "JMMMU-Pro (JA)",
@@ -158,6 +159,7 @@ DATASETS: dict[str, object] = {
     "infovqa_anls": "simple_evals_mm.tasks.document_rules:InfoVQAAnls",
     "chartqa_relaxed": "simple_evals_mm.tasks.chartqa_relaxed:ChartQARelaxed",
     "realworldqa_rule": "simple_evals_mm.tasks.document_rules:RealWorldQARule",
+    "businessslidevqa_stockmark": "simple_evals_mm.tasks.businessslidevqa_stockmark:StockmarkSlides",
     # ---- end g3
 }
 

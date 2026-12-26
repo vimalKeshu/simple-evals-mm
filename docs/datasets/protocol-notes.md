@@ -1,6 +1,8 @@
 # Protocol notes
 
 The [Japanese VLM suite](japanese-vlm.md) adds separate IDs for direct MCQ, document metrics and JaWildText.
+Its default Stockmark adapter renders 220 original questions at 200 DPI. The 216-question mirror retains its own ID.
+Both use the SEM binary judge. See [preparation and versioning](japanese-vlm.md#original-businessslidevqa).
 
 Where a dataset's evaluation follows or departs from the official one, and the known issues kept deliberately. Each
 dataset's module (`src/simple_evals_mm/tasks/<name>.py`) documents its protocol in full.

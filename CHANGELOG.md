@@ -7,6 +7,10 @@ version does not decide whether two results are comparable: `sem jobs compare` d
 
 ## Unreleased
 
+- The Japanese VLM suite prepares and checks all selected datasets, with an offline verification command.
+  Its default BusinessSlideVQA source is now the original 220-question Stockmark PDF set.
+  Use `--slides mirror` to reproduce previous 216-question jobs. The two scores cover different questions.
+
 - Added the [Japanese VLM suite](docs/datasets/japanese-vlm.md), 11 additional dataset protocols,
   a local GPT-OSS-20B judge preset and paired reporting. Existing benchmark IDs retain their original behavior.
 

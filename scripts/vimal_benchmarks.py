@@ -6,13 +6,20 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import mean
-from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from simple_evals_mm import cli, compare, datalock, dataset_admin
+from simple_evals_mm import cli, compare, datalock, sources
 from simple_evals_mm.dataset import get_dataset
 from simple_evals_mm.store import JobStore
+
+if __name__ == "__main__" and not __package__:
+    from vimal_prepare import prepare
+else:
+    from scripts.vimal_prepare import prepare
+
+STOCKMARK = "businessslidevqa_stockmark"
+MIRROR = "businessslidevqa"
 
 RULES = {
     "cvqaja_direct": 200, "jmmmu_verified": 1320, "jmmmu_pro_ja": 1320, "mechaja_v2_full": 3990,
@@ -21,45 +28,27 @@ RULES = {
 }
 QA = {
     "ccocrjavqa": 145, "heronbench": 88, "jamultiimage": 53, "javlmbench": 49, "jdocqa": 861,
-    "jgraphqa": 196, "businessslidevqa": 216, "hakushobench": 2053,
+    "jgraphqa": 196, STOCKMARK: 220, "hakushobench": 2053,
 }
 DENSE = {"jawildtext_dense": 1025}
 SUITES = {"rules": RULES, "qa": QA, "dense": DENSE, "all": RULES | QA | DENSE}
 WILD = ("jawildtext_dense", "jawildtext_receipt", "jawildtext_handwriting")
 
 
-def prepare(suite: dict) -> None:
-    """Populate only missing pins. Never replace an existing baseline or publish a partial lock."""
-    pending = [name for name in suite if "missing" in (datalock.entry(name) or {"missing": True})]
-    if not pending:
-        print("All selected datasets already have lock entries.")
-        return
-    path = datalock.LOCK_PATH
-    original = path.read_bytes()
-    with TemporaryDirectory() as temp:
-        try:
-            datalock.LOCK_PATH = Path(temp) / path.name
-            datalock.LOCK_PATH.write_bytes(original)
-            datalock.reset()
-            rows, status = dataset_admin.lock(pending, shared=False)
-            lock = datalock.read()
-            errors = [r for r in rows if r["status"] in ("error", "missing")]
-            if status or errors:
-                raise ValueError(f"preparation incomplete, original lock unchanged: {errors}")
-            for name in pending:
-                entry = lock["datasets"][name]
-                if entry["n_tasks"] != suite[name] or entry["revision"] != get_dataset(name).revision:
-                    raise ValueError(f"{name}: unexpected count or revision, inspect data before locking")
-        finally:
-            datalock.LOCK_PATH = path
-            datalock.reset()
-    if path.read_bytes() != original:
-        raise ValueError("lock changed during download, refusing to overwrite")
-    datalock.write(lock)
-    print(f"Review and commit {path} before running the benchmark.")
+def selection(group: str, slides: str = "stockmark", datasets=None) -> dict:
+    suite = dict(SUITES[group])
+    if slides == "mirror" and STOCKMARK in suite:
+        suite.pop(STOCKMARK)
+        suite[MIRROR] = 216
+    if datasets:
+        requested = {n.strip() for arg in datasets for n in arg.split(",")}
+        if unknown := requested.difference(suite):
+            raise ValueError(f"not in selected suite: {sorted(unknown)}")
+        suite = {name: count for name, count in suite.items() if name in requested}
+    return suite
 
 
-def generate(args) -> int:
+def generate(args, suite: dict) -> int:
     """One SEM job stores all selected datasets. Grade with separate, explicit judge settings."""
     model = args.model
     options = []
@@ -74,18 +63,19 @@ def generate(args) -> int:
     if args.dry_run:
         options.append("--dry-run")
     return cli.main(["run", "-m", model, "--server", args.server, "--job-name", args.job_name,
-                     "-d", ",".join(SUITES[args.suite]), "-k", str(args.attempts),
+                     "-d", ",".join(suite), "-k", str(args.attempts),
                      "--temperature", "0", "--max-output-tokens", str(args.max_tokens),
                      "--generate-only", *options])
 
 
-def grade(job: str, group: str, judge: str | None) -> int:
+def grade(job: str, group: str, judge: str | None, slides: str = "stockmark") -> int:
     if (group == "rules") != (judge is None):
         raise ValueError("use --judge only for qa and dense, where it is required")
-    missing = set(SUITES[group]) - set(JobStore.from_path(job).datasets())
+    suite = selection(group, slides)
+    missing = set(suite) - set(JobStore.from_path(job).datasets())
     if missing:
         raise ValueError(f"{job} lacks datasets {sorted(missing)}")
-    return cli.main(["job", "regrade", job, "-d", ",".join(SUITES[group]),
+    return cli.main(["job", "regrade", job, "-d", ",".join(suite),
                      *(["--judge-model", judge] if judge else [])])
 
 
@@ -250,8 +240,14 @@ def positive(value):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for command in ("plan", "prepare", "generate", "grade", "report"):
+    for command in ("plan", "prepare", "verify", "generate", "grade", "report"):
         p = sub.add_parser(command)
+        p.add_argument("--slides", choices=("stockmark", "mirror"), default="stockmark",
+                       help="original Stockmark PDFs (220) or previous llm-jp mirror (216)")
+        if command in ("plan", "prepare", "verify"):
+            p.add_argument("-d", "--dataset", action="append", help="limit to named datasets, comma separated")
+        if command in ("prepare", "verify"):
+            p.add_argument("--output", type=Path, help="readiness JSON (default SEM_DATA_DIR/vimal-readiness.json)")
         if command == "grade":
             p.add_argument("job")
             p.add_argument("--suite", choices=["rules", "qa", "dense"], required=True)
@@ -272,19 +268,23 @@ def main(argv=None):
             p.add_argument("candidate", nargs="?")
             p.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
-    suite = SUITES[args.suite]
+    suite = selection(args.suite, args.slides, getattr(args, "dataset", None))
     if args.command == "plan":
         for name, count in suite.items():
             entry = datalock.entry(name) or {}
-            state = "ready" if entry.get("n_tasks") == count and entry.get("tasks_sha256") else "prepare"
-            print(f"{name:28s} {count:5}  {'judge' if get_dataset(name).needs_judge else 'rule ':5}  {state}")
+            ds = get_dataset(name)
+            state = ("locked" if entry.get("n_tasks") == count and entry.get("tasks_sha256")
+                     and entry.get("revision") == ds.revision else "prepare")
+            print(f"{name:28s} {count:5}  {'judge' if ds.needs_judge else 'rule ':5}  {state}")
         print(f"{len(suite)} datasets, {sum(suite.values())} questions per pass")
-    elif args.command == "prepare":
-        prepare(suite)
+    elif args.command in ("prepare", "verify"):
+        prepare(suite, verify=args.command == "verify", output=args.output)
     elif args.command == "generate":
-        return generate(args)
+        with sources.cache_only():
+            return generate(args, suite)
     elif args.command == "grade":
-        return grade(args.job, args.suite, args.judge)
+        with sources.cache_only():
+            return grade(args.job, args.suite, args.judge, args.slides)
     else:
         doc = report([args.baseline] + ([args.candidate] if args.candidate else []), suite)
         args.output.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

@@ -176,6 +176,26 @@ def _shared_artifacts(write: bool) -> dict:
     return out
 
 
+def build_entry(ds, got: dict, rec: datalock.Recorder, old: dict | None, remote_sha256=None) -> dict:
+    """Build one proposed entry from a complete load. The caller decides when to commit it."""
+    remote_sha256 = remote_sha256 or sources.remote_sha256
+    src = dict(rec.fetched)
+    old_src = {s["url"]: s for s in (old or {}).get("sources") or []}
+    for url in ds.unpinned_sources():
+        if url not in src:  # built earlier from this file: keep the locked digest, else hash the upstream file
+            if url in old_src:
+                src[url] = {k: old_src[url][k] for k in ("sha256", "size")}
+            else:
+                from simple_evals_mm.tasks.vqa_data import VERIFY_TLS
+
+                sha, size = remote_sha256(url, VERIFY_TLS.get(url, True))
+                src[url] = {"sha256": sha, "size": size}
+    entry = {"revision": ds.revision, **got}
+    if src:
+        entry["sources"] = [{"url": u, **v} for u, v in sorted(src.items())]
+    return entry
+
+
 def lock(names: list[str] | None = None, check: bool = False, shared: bool = True,
          remote_sha256=None, dataset_args: dict | None = None) -> tuple[list[dict], int]:
     """`sem datasets lock`: rebuild the entries of `names` (default all) in datasets.lock, or with check=True compare
@@ -228,20 +248,7 @@ def lock(names: list[str] | None = None, check: bool = False, shared: bool = Tru
                        note=datalock.format_problems(key, problems) if problems else None)
             failed |= bool(problems)
         else:
-            src = dict(rec.fetched)
-            old_src = {s["url"]: s for s in (old or {}).get("sources") or []}
-            for url in ds.unpinned_sources():
-                if url not in src:  # built earlier from this file: keep the locked digest, else hash the upstream file
-                    if url in old_src:
-                        src[url] = {k: old_src[url][k] for k in ("sha256", "size")}
-                    else:
-                        from simple_evals_mm.tasks.vqa_data import VERIFY_TLS
-
-                        sha, size = remote_sha256(url, VERIFY_TLS.get(url, True))
-                        src[url] = {"sha256": sha, "size": size}
-            entry = {"revision": ds.revision, **got}
-            if src:
-                entry["sources"] = [{"url": u, **v} for u, v in sorted(src.items())]
+            entry = build_entry(ds, got, rec, old, remote_sha256)
             new["datasets"][key] = entry
             row.update(status="unchanged" if entry == old else ("new" if old is None or "missing" in old else "updated"),
                        n_tasks=got["n_tasks"])

@@ -14,6 +14,8 @@
 from __future__ import annotations
 
 import base64
+import contextlib
+import contextvars
 import dataclasses
 import hashlib
 import io
@@ -34,6 +36,28 @@ DATA_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 # The data directory: <checkout>/data, or $SEM_DATA_DIR. A location only (the data in it is checked against
 # datasets.lock), so it may come from the environment; it is the one data location variable (no per-dataset ones).
 DATA_DIR_ENV = "SEM_DATA_DIR"
+
+
+_CACHE_ONLY = contextvars.ContextVar("sem_cache_only", default=False)
+
+
+@contextlib.contextmanager
+def cache_only():
+    """Require prepared data for the duration of a suite check or run, without changing later calls."""
+    token = _CACHE_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _CACHE_ONLY.reset(token)
+
+
+def is_cache_only() -> bool:
+    return _CACHE_ONLY.get()
+
+
+def require_online(what: str) -> None:
+    if is_cache_only():
+        raise SetupError(f"not in the prepared cache: {what}. Run the suite's prepare command online.")
 
 
 def data_dir() -> str:
@@ -106,6 +130,9 @@ def hf_cache_dir(repo: str) -> str:
 
 
 def _not_cached(repo: str, revision: str, what: str) -> SetupError:
+    if is_cache_only():
+        return SetupError(f"{repo}@{revision}: {what} is missing from {hf_cache_dir(repo)}. "
+                          "Run prepare online using the same HF_HOME.")
     return SetupError(
         f"{repo}@{revision}: {what} is not in the Hugging Face cache ({hf_cache_dir(repo)}), and offline "
         "(HF_HUB_OFFLINE=1) the datasets library would load another cached revision instead: load the dataset once "
@@ -153,8 +180,9 @@ def load_hf(repo: str, config: str | None = None, *, split: str, revision: str |
     A revision that is not a full commit id (None, a branch or a tag) loads as load_dataset does."""
     from datasets import load_dataset
 
-    if _is_commit(revision) and _hf_offline():
+    if _is_commit(revision) and (_CACHE_ONLY.get() or _hf_offline()):
         return _load_cached_commit(repo, config, split, revision)
+    require_online(repo)
     ds = load_dataset(repo, config, split=split, **({"revision": revision} if revision else {}))
     if _is_commit(revision):
         _check_loaded_commit(ds, repo, revision)
@@ -223,6 +251,7 @@ def ensure_local_data(path: str, build, what: str = "") -> str:
 
     if os.path.exists(path):
         return path
+    require_online(what or path)
     parent = os.path.dirname(path.rstrip("/")) or "."
     os.makedirs(parent, exist_ok=True)
     with open(os.path.join(parent, ".download.lock"), "w") as lf:
@@ -263,6 +292,7 @@ def _hash_stream(chunks, out=None) -> tuple[str, int]:
 def _get_stream(url: str, verify_tls: bool = True, timeout: float = 600):
     import requests
 
+    require_online(url)
     if not verify_tls:
         import urllib3
 
@@ -418,6 +448,7 @@ def download_jammeval(subset: str, dest: str, revision: str) -> list[str]:
             have = sorted(f for f in os.listdir(dest) if f.endswith(".parquet"))
             if have:
                 return [os.path.join(dest, f) for f in have]
+            require_online(subset)
             api = f"{JAMMEVAL_GITLAB.replace('/datasets/jammeval', '')}/api/v4/projects/datasets%2Fjammeval/repository/tree"
             with urllib.request.urlopen(f"{api}?path={quote('data/JAMMEval/' + subset)}&ref={quote(revision)}&per_page=100", timeout=60) as r:
                 names = [e["name"] for e in json.loads(r.read().decode()) if e["name"].endswith(".parquet")]

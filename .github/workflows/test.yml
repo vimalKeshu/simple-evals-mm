@@ -19,6 +19,8 @@ jobs:
         with:
           fetch-depth: 0  # the package version comes from the git tags (hatch-vcs)
       - uses: astral-sh/setup-uv@v6
+      - name: Install Poppler for the offline Stockmark rendering test
+        run: command -v pdftoppm || (sudo apt-get update && sudo apt-get install -y poppler-utils)
       - run: uv sync --frozen
       - run: uv run --frozen ruff check src tests
       - run: uv run --frozen pytest -m "not api and not local_model and not network"

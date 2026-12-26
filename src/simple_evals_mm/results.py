@@ -72,6 +72,8 @@ VIEWER: dict[str, dict] = {
     "gpqa": {"dataset": "Idavidrein/gpqa", "mode": None, "note": "gated: the authors ask that examples not be shown", "hide_prompt": True},
     "zerobench": {"dataset": "jonathan-roberts1/zerobench", "mode": None, "note": "gated", "hide_prompt": True},
     "hle_diamond": {"dataset": "cais/hle-diamond", "mode": None, "note": "gated", "hide_prompt": True},
+    "businessslidevqa_stockmark": {"dataset": "stockmarkteam/business-slide-questions", "mode": None,
+                                   "note": "rebuilt locally from publisher PDFs", "hide_prompt": True},
     "businessslidevqa": {"dataset": "llm-jp/BusinessSlideVQA", "mode": None, "note": "not public", "hide_prompt": True},
     "mechaja_v2_mini": {"dataset": "llm-jp/MECHA-ja-v2-mini", "mode": None, "note": "not public yet", "hide_prompt": True},
     "jamcqa": {"dataset": "sbintuitions/JamC-QA-V2", "config": "v2.0", "split": "test", "mode": "column",

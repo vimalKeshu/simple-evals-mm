@@ -11,7 +11,7 @@ from simple_evals_mm import cli, compare, datalock, runner, sources
 from simple_evals_mm.dataset import get_dataset
 from simple_evals_mm.models import Task
 from simple_evals_mm.samplers import registry
-from simple_evals_mm.tasks import vqa_data
+from simple_evals_mm.tasks import businessslidevqa_stockmark, vqa_data
 from simple_evals_mm.tasks.document_metrics import edit_distance, score_anls, score_chart
 from simple_evals_mm.tasks.japanese_choices import score_options
 from simple_evals_mm.tasks.jawildtext_release import _final_box, score_ocr
@@ -64,6 +64,8 @@ def tiny(tmp_path, monkeypatch):
             return [{**common, "answer": "Yes"}]
         return [{**common, "question_id": 7}]
 
+    monkeypatch.setattr(businessslidevqa_stockmark, "_prepare", lambda root: [
+        Task(id="0", answer="赤", data={"question": "何色？", "images": [image]})])
     monkeypatch.setattr(sources, "jammeval", jam)
     monkeypatch.setattr(sources, "hf_dataset", hf)
     doc = tmp_path / "doc.jsonl"
@@ -172,13 +174,14 @@ def test_receipt_scoring():
 def test_model_configurations():
     judge = registry.make_sampler(registry.resolve("vllm/openai/gpt-oss-20b", max_output_tokens=1024))
     assert judge.request_body()["reasoning_effort"] == "low"
-    assert sum(suite.SUITES["all"].values()) == 25147
+    assert sum(suite.SUITES["all"].values()) == 25151
     assert len(suite.RULES) == 10
 
 
 @pytest.mark.parametrize(("model", "provider"), [("qwen", "vllm"), ("sarashina", "hf")])
 def test_generate_command(monkeypatch, model, provider):
     def inspect(argv):
+        assert sources.is_cache_only()
         cfg = cli.build_config(cli.make_parser().parse_args(argv))
         assert cfg["generate_only"] and cfg["n_attempts"] == 1 and cfg["n_tasks"] == 2
         assert cfg["datasets"] == list(suite.SUITES["all"])
@@ -241,3 +244,77 @@ def test_full_job_cycle(tiny, tmp_path, job_env, monkeypatch):
     assert json.loads(json.dumps(doc))["paired"]["jmmmu_verified"]["counts"]["candidate_only"] == 1
     with pytest.raises(ValueError, match="missing"):
         suite.report(paths, {"other": 1})
+
+
+def test_prepare_all_then_verify(tiny, data_lock, tmp_path):
+    # Use real loaders with tiny source fixtures. Leave only DocVQA pre-locked, as its source
+    # archive is discarded by the builder and re-locking it without a pin would fetch it again.
+    names = suite.SUITES["all"]
+    counts = {name: 2 if name == "chartqa_relaxed" else 1 for name in names}
+    ds = get_dataset("docvqa_anls")
+    pin = {"revision": ds.revision, **datalock.digest(ds.load(), ds.file_fields)}
+    datalock.write({"datasets": {ds.name: pin, "other": {"missing": "untouched"}}})
+    report = tmp_path / "result.json"
+    result = suite.prepare(counts, output=report)
+    assert result["ready"] and len(result["new_locks"]) == 18
+    assert result["datasets"]["jamultiimage"]["images"] == 2
+    assert datalock.entry(ds.name) == pin and datalock.entry("other") == {"missing": "untouched"}
+    before = data_lock.read_bytes()
+    verified = suite.prepare(counts, verify=True, output=report)
+    assert verified["ready"] and verified["questions"] == 20 and not verified["new_locks"]
+    assert json.loads(report.read_text()) == verified and data_lock.read_bytes() == before
+    # Existing locks are checked against the data too. Multiple failures are reported in one pass.
+    (tmp_path / "data" / "doc.png").write_bytes(b"corrupt")
+    with pytest.raises(ValueError, match="cannot decode"):
+        suite.prepare(counts, output=report)
+    failed = json.loads(report.read_text())
+    assert not failed["ready"] and len(failed["errors"]) >= 3
+    assert failed["datasets"]["ccocrjavqa"]["status"] == "ready"
+    assert data_lock.read_bytes() == before
+
+
+def test_mirror_selection_and_plan(capsys):
+    assert suite.main(["plan", "--slides", "mirror"]) == 0
+    assert "25147 questions" in capsys.readouterr().out
+    assert suite.main(["plan"]) == 0
+    assert "25151 questions" in capsys.readouterr().out
+    mirror = suite.selection("qa", "mirror")
+    assert mirror["businessslidevqa"] == 216 and suite.STOCKMARK not in mirror
+    assert suite.selection("all", "stockmark", [suite.STOCKMARK]) == {suite.STOCKMARK: 220}
+    with pytest.raises(ValueError, match="not in selected suite"):
+        suite.main(["prepare", "--suite", "rules", "-d", "jdocqa"])
+
+
+def test_offline_guards(tmp_path, monkeypatch):
+    from simple_evals_mm.errors import SetupError
+
+    monkeypatch.setattr(sources, "_load_cached_commit", lambda *a: "cached")
+    with sources.cache_only():
+        assert sources.load_hf("x/y", split="test", revision="a"*40) == "cached"
+        for run in (lambda: sources.download_jammeval("x", str(tmp_path / "jam"), "a"*40),
+                    lambda: sources.ensure_local_data(str(tmp_path / "missing"), lambda p: pytest.fail("built")),
+                    lambda: sources._get_stream("https://example.invalid/data")):
+            with pytest.raises(SetupError, match="prepared cache"):
+                run()
+    assert not sources.is_cache_only()
+
+
+def test_verify_never_creates_lock(data_lock, tmp_path):
+    datalock.write({"datasets": {suite.STOCKMARK: {"missing": "pending"}}})
+    before = data_lock.read_bytes()
+    with pytest.raises(ValueError, match="no lock entry"):
+        suite.main(["verify", "-d", suite.STOCKMARK, "--output", str(tmp_path / "report.json")])
+    assert data_lock.read_bytes() == before
+
+
+def test_bad_existing_lock_blocks_new_entries(tiny, data_lock, tmp_path):
+    datalock.write({"datasets": {"chartqa_relaxed": {"missing": "pending"},
+                                 "cvqaja_direct": {"revision": get_dataset("cvqaja_direct").revision,
+                                                   "n_tasks": 1, "tasks_sha256": "0" * 64}}})
+    before = data_lock.read_bytes()
+    output = tmp_path / "failed.json"
+    with pytest.raises(ValueError, match="tasks_sha256"):
+        suite.prepare({"chartqa_relaxed": 2, "cvqaja_direct": 1}, output=output)
+    report = json.loads(output.read_text())
+    assert report["datasets"]["chartqa_relaxed"]["status"] == "validated" and not report["ready"]
+    assert data_lock.read_bytes() == before
