@@ -82,7 +82,7 @@
    "tasks_sha256": "126b6968facc51166a629769c1dff5d37259b10ed830ec9647a459afc9e224aa"
   },
   "businessslidevqa_stockmark": {
-   "missing": "Run python scripts/vimal_benchmarks.py prepare -d businessslidevqa_stockmark to pin the Stockmark metadata, PDFs and rendered tasks."
+   "missing": "Run python scripts/vlm_suite.py prepare -d businessslidevqa_stockmark to pin the Stockmark metadata, PDFs and rendered tasks."
   },
   "ccocrjavqa": {
    "revision": "38819136cd33202a7531ad8e835e6982d334e047",

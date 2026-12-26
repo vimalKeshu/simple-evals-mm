@@ -147,7 +147,7 @@ DATASETS: dict[str, object] = {
     "muirbench": "simple_evals_mm.tasks.muirbench:MuirBench",
     "omnidocbench": "simple_evals_mm.tasks.omnidocbench:OmniDocBench",
     "mdpbench": "simple_evals_mm.tasks.mdpbench:MDPBench",
-    # Japanese VLM study: preserve upstream protocol names and their historical jobs.
+    # Japanese VLM suite: preserve upstream protocol names and their historical jobs.
     "cvqaja_direct": "simple_evals_mm.tasks.japanese_choices:CVQAJaDirect",
     "jmmmu_verified": "simple_evals_mm.tasks.jmmmu_verified:JMMMUVerified",
     "jmmmu_pro_ja": "simple_evals_mm.tasks.jmmmu_verified:JMMMUProJA",

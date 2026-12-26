@@ -1,6 +1,6 @@
 # Datasets
 
-See the [Japanese VLM suite](japanese-vlm.md) for the 19 study datasets and their scoring rules.
+See the [Japanese VLM suite](japanese-vlm.md) for the 19 datasets and their scoring rules.
 
 A **dataset** is one benchmark (`hakushobench`, `gpqa`, `livecodebench`, ...); its **tasks** are the questions. About
 50 are registered, English and Japanese, with and without images.

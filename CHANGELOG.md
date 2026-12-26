@@ -7,6 +7,10 @@ version does not decide whether two results are comparable: `sem jobs compare` d
 
 ## Unreleased
 
+- Use `scripts/vlm_suite.py` with a provider-qualified model slug. Generation accepts SEM's
+  `--preset`, `--effort` and repeated `--model-arg` options. The default readiness file is
+  `vlm-readiness.json` in the data directory.
+
 - The Japanese VLM suite prepares and checks all selected datasets, with an offline verification command.
   Its default BusinessSlideVQA source is now the original 220-question Stockmark PDF set.
   Use `--slides mirror` to reproduce previous 216-question jobs. The two scores cover different questions.

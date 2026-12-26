@@ -8,6 +8,12 @@ dist/*
 .vscode
 .vs
 .env
+.env.local
+
+# Local settings and generated suite reports
+/.local/
+/vlm-readiness.json
+/comparison.json
 
 # data
 data

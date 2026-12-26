@@ -11,7 +11,7 @@ import pytest
 import requests
 from PIL import Image
 
-from scripts import vimal_benchmarks as suite
+from scripts import vlm_suite as suite
 from simple_evals_mm import datalock, dataset_admin, sources
 from simple_evals_mm.dataset import get_dataset
 from simple_evals_mm.errors import SetupError

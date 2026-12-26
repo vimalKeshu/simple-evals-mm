@@ -70,7 +70,7 @@ def _inspect(name: str, expected: int, row: dict, verify: bool) -> dict | None:
 def prepare(suite: dict, *, verify: bool = False, output: Path | None = None) -> dict:
     """Keep valid caches on failure. Only install missing locks if the entire selection passed."""
     root = Path(sources.data_dir())
-    output = output or root / "vimal-readiness.json"
+    output = output or root / "vlm-readiness.json"
     path = datalock.LOCK_PATH
     if output.resolve() == path.resolve():
         raise ValueError("the report cannot overwrite datasets.lock")

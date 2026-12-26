@@ -1,4 +1,4 @@
-"""End-to-end, offline fixtures for every dataset in the Japanese VLM study."""
+"""End-to-end, offline fixtures for every dataset in the Japanese VLM suite."""
 
 import itertools
 import json
@@ -6,7 +6,7 @@ import zipfile
 
 import pytest
 
-from scripts import vimal_benchmarks as suite
+from scripts import vlm_suite as suite
 from simple_evals_mm import cli, compare, datalock, runner, sources
 from simple_evals_mm.dataset import get_dataset
 from simple_evals_mm.models import Task
@@ -178,8 +178,20 @@ def test_model_configurations():
     assert len(suite.RULES) == 10
 
 
-@pytest.mark.parametrize(("model", "provider"), [("qwen", "vllm"), ("sarashina", "hf")])
-def test_generate_command(monkeypatch, model, provider):
+@pytest.mark.parametrize("provider", ["vllm", "hf"])
+def test_generate_command(monkeypatch, provider):
+    model = f"{provider}/example/vision-model"
+    options = []
+    if provider == "vllm":
+        monkeypatch.setitem(registry.FAMILIES, "example", {
+            "efforts": ("none", "high"), "effort_field": "template_toggle", "effort_key": "enable_thinking",
+            "sampling": {"presence_penalty": 0.5},
+        })
+        options = ["--preset", "example", "--effort", "none", "--model-arg", "presence_penalty=0",
+                   "--model-arg", "repetition_penalty=1.1"]
+    else:
+        monkeypatch.setitem(registry.PRESETS, model, {})
+
     def inspect(argv):
         assert sources.is_cache_only()
         cfg = cli.build_config(cli.make_parser().parse_args(argv))
@@ -188,14 +200,15 @@ def test_generate_command(monkeypatch, model, provider):
         spec = runner.sampler_spec(cfg)
         assert spec.provider == provider and spec.sampling["temperature"] == 0
         assert spec.max_output_tokens == 4096
-        if model == "qwen":
+        if provider == "vllm":
             body = registry.make_sampler(spec).request_body()
             assert body["chat_template_kwargs"]["enable_thinking"] is False
-            assert body["presence_penalty"] == 0
+            assert body["presence_penalty"] == 0 and body["repetition_penalty"] == 1.1
         return 0
 
     monkeypatch.setattr(cli, "main", inspect)
-    assert suite.main(["generate", "--model", model, "--limit", "2", "--server", "s.json", "--job-name", "smoke"]) == 0
+    assert suite.main(["generate", "--model", model, "--limit", "2", "--server", "s.json",
+                       "--job-name", "smoke", *options]) == 0
 
 
 def test_cross_format_alignment():

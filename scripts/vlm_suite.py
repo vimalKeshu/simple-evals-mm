@@ -1,4 +1,4 @@
-"""Plan, prepare and compare the Japanese VLM study using the installed SEM checkout."""
+"""Plan, prepare and compare the Japanese VLM suite using the installed SEM checkout."""
 
 import argparse
 import json
@@ -14,9 +14,9 @@ from simple_evals_mm.dataset import get_dataset
 from simple_evals_mm.store import JobStore
 
 if __name__ == "__main__" and not __package__:
-    from vimal_prepare import prepare
+    from vlm_prepare import prepare
 else:
-    from scripts.vimal_prepare import prepare
+    from scripts.vlm_prepare import prepare
 
 STOCKMARK = "businessslidevqa_stockmark"
 MIRROR = "businessslidevqa"
@@ -50,19 +50,18 @@ def selection(group: str, slides: str = "stockmark", datasets=None) -> dict:
 
 def generate(args, suite: dict) -> int:
     """One SEM job stores all selected datasets. Grade with separate, explicit judge settings."""
-    model = args.model
     options = []
-    if model == "qwen":
-        model = "vllm/Qwen/Qwen3.5-2B"
-    elif model == "sarashina":
-        model = "hf/sbintuitions/sarashina2.2-vision-3b"
-    if model == "vllm/Qwen/Qwen3.5-2B" or args.qwen_checkpoint:
-        options = ["--preset", "qwen3.5", "--effort", "none", "--model-arg", "presence_penalty=0"]
+    if args.preset is not None:
+        options.extend(["--preset", args.preset])
+    if args.effort is not None:
+        options.extend(["--effort", args.effort])
+    for value in args.model_arg:
+        options.extend(["--model-arg", value])
     if args.limit is not None:
         options.extend(["-l", str(args.limit)])
     if args.dry_run:
         options.append("--dry-run")
-    return cli.main(["run", "-m", model, "--server", args.server, "--job-name", args.job_name,
+    return cli.main(["run", "-m", args.model, "--server", args.server, "--job-name", args.job_name,
                      "-d", ",".join(suite), "-k", str(args.attempts),
                      "--temperature", "0", "--max-output-tokens", str(args.max_tokens),
                      "--generate-only", *options])
@@ -247,7 +246,7 @@ def main(argv=None):
         if command in ("plan", "prepare", "verify"):
             p.add_argument("-d", "--dataset", action="append", help="limit to named datasets, comma separated")
         if command in ("prepare", "verify"):
-            p.add_argument("--output", type=Path, help="readiness JSON (default SEM_DATA_DIR/vimal-readiness.json)")
+            p.add_argument("--output", type=Path, help="readiness JSON (default SEM_DATA_DIR/vlm-readiness.json)")
         if command == "grade":
             p.add_argument("job")
             p.add_argument("--suite", choices=["rules", "qa", "dense"], required=True)
@@ -255,8 +254,11 @@ def main(argv=None):
         else:
             p.add_argument("--suite", choices=SUITES, default="all")
         if command == "generate":
-            p.add_argument("--model", required=True, help="qwen, sarashina or a SEM slug")
-            p.add_argument("--qwen-checkpoint", action="store_true", help="apply Qwen3.5 non-thinking settings to a custom slug")
+            p.add_argument("--model", required=True, help="SEM model slug including the provider")
+            p.add_argument("--preset", help="SEM model family or none")
+            p.add_argument("--effort", help="reasoning effort supported by the preset")
+            p.add_argument("--model-arg", action="append", default=[], metavar="KEY=VALUE",
+                           help="option passed to the model preset, repeatable")
             p.add_argument("--server", required=True, help="path to the SEM server manifest")
             p.add_argument("--job-name", required=True)
             p.add_argument("--limit", type=positive)

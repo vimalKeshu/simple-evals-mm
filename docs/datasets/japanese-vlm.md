@@ -11,7 +11,7 @@ From the repository root in the activated environment, inspect the dataset IDs,
 question counts, scoring methods and lock status. This step runs offline.
 
 ```bash
-python scripts/vimal_benchmarks.py plan
+python scripts/vlm_suite.py plan
 ```
 
 A full pass has 25,151 questions. Ten rule-based datasets cover 20,461 questions
@@ -25,7 +25,7 @@ and annotations. The default is the ignored `data/` directory in the checkout.
 Keep the same `SEM_DATA_DIR` and Hugging Face cache (`HF_HOME`) between commands.
 
 ```bash
-export SEM_DATA_DIR="$HOME/datasets/jp-vlm-benchmarks"
+export SEM_DATA_DIR="$HOME/datasets/vlm-benchmarks"
 ```
 
 For the default Stockmark slides install Poppler on the preparation host.
@@ -47,12 +47,12 @@ prompt construction, image decoding, declared files and task digests.
 No model or judge is needed.
 
 ```bash
-python scripts/vimal_benchmarks.py prepare
+python scripts/vlm_suite.py prepare
 ```
 
 Seven selections need initial locks. Only missing entries are added and only
 when the whole selection passes. A failed run retains completed downloads for
-the next attempt. Inspect `$SEM_DATA_DIR/vimal-readiness.json` for each
+the next attempt. Inspect `$SEM_DATA_DIR/vlm-readiness.json` for each
 dataset's status, expected and observed counts, image counts and errors.
 A `validated` row still needs a committed lock. After success review and
 commit the change to `src/simple_evals_mm/datasets.lock.json` and run
@@ -64,7 +64,7 @@ inputs or a digest mismatch. It leaves the lock unchanged. Use `--output`
 on either command to save separate readiness reports.
 
 ```bash
-python scripts/vimal_benchmarks.py verify
+python scripts/vlm_suite.py verify
 ```
 
 Generation and regrading use cached dataset inputs. For a separate compute
@@ -80,7 +80,7 @@ To prepare only the slides, use the dataset filter. Filters also work for
 `plan` and `verify` and accept comma-separated IDs.
 
 ```bash
-python scripts/vimal_benchmarks.py prepare -d businessslidevqa_stockmark
+python scripts/vlm_suite.py prepare -d businessslidevqa_stockmark
 ```
 
 On first use the loader resolves the Stockmark GitHub commit, downloads
@@ -112,39 +112,35 @@ Scores from these two question sets must be reported separately.
 
 ## Generate
 
-Start the model using [a local server](../models/local-models.md) and use its
-manifest. Qwen uses vLLM with the qwen3.5 family preset, thinking disabled and
-zero presence penalty. Sarashina uses the HF server with its optional dependencies.
-Both profiles request temperature zero. Use identical limits across models.
+Start a [local server](../models/local-models.md) and use its manifest.
+Set `MODEL` to the full SEM model slug, including the provider. For a model
+without a registered preset, pass `--preset FAMILY` or `--preset none`.
+Use `--effort` and repeat `--model-arg KEY=VALUE` for supported settings.
+Keep machine-specific launch scripts in the ignored `.local/` directory and
+run outputs under `jobs/`. Job configurations and reports include model IDs
+and may contain absolute paths. Review them before sharing.
 
-For a smoke test, select two questions per dataset. Use a fresh job name and
-omit the limit for the full run.
-
-```bash
-python scripts/vimal_benchmarks.py generate --model qwen --limit 2 \
-    --server jobs/_servers/qwen.json --job-name qwen-smoke
-```
-
-Compare with the Japanese baseline on the same selection.
+To check two questions per dataset, use a fresh job name and the manifest
+for the running server. Omit the limit for a full run.
 
 ```bash
-python scripts/vimal_benchmarks.py generate --model sarashina --limit 2 \
-    --server jobs/_servers/sarashina.json --job-name sarashina-smoke
+python scripts/vlm_suite.py generate --model "$MODEL" --limit 2 \
+    --server jobs/_servers/model.json --job-name run-a
 ```
 
-For a fine-tuned checkpoint, pass its SEM slug with `--model` and add
-`--qwen-checkpoint` for the same Qwen settings. Defaults are one attempt and
-4,096 output tokens. Adjust with `--attempts` and `--max-tokens`. A smoke
-run tests plumbing only. Inspect image order, the rendered template and
-truncation before committing to a full run. Use `--dry-run` to check the plan.
-Resume interrupted generation by repeating the same command.
+Defaults are one attempt, temperature zero and 4,096 output tokens. Adjust
+the attempt count and budget with `--attempts` and `--max-tokens`. Inspect
+image order, the rendered template and truncation before a full run. Use
+`--dry-run` to check the plan. Resume interrupted generation by repeating
+the same command. For comparisons, use the same data selection and budget
+with a different job name and the corresponding server manifest.
 
 ## Grade each job
 
 Grade the deterministic group without a judge.
 
 ```bash
-python scripts/vimal_benchmarks.py grade jobs/qwen-smoke --suite rules
+python scripts/vlm_suite.py grade jobs/run-a --suite rules
 ```
 
 For the eight general QA datasets, choose a judge explicitly. The following
@@ -152,7 +148,7 @@ example sends questions, references and predictions to a paid API. Use it only
 when that route is appropriate. A supported local judge slug also works.
 
 ```bash
-python scripts/vimal_benchmarks.py grade jobs/qwen-smoke --suite qa \
+python scripts/vlm_suite.py grade jobs/run-a --suite qa \
     --judge openai/gpt-5.1-2025-11-13
 ```
 
@@ -161,7 +157,7 @@ For the Dense STVQA group use the local low-effort judge preset. Set
 parser configured. Verify the served model ID before grading.
 
 ```bash
-python scripts/vimal_benchmarks.py grade jobs/qwen-smoke --suite dense \
+python scripts/vlm_suite.py grade jobs/run-a --suite dense \
     --judge vllm/openai/gpt-oss-20b
 ```
 
@@ -175,7 +171,7 @@ Produce a JSON report for one job by omitting the second job, or for two jobs
 as follows. Keep reports under the ignored jobs directory.
 
 ```bash
-python scripts/vimal_benchmarks.py report jobs/qwen-smoke jobs/sarashina-smoke \
+python scripts/vlm_suite.py report jobs/run-a jobs/run-b \
     --output jobs/comparison.json
 ```
 
@@ -215,5 +211,5 @@ The [JaWildText protocol](https://llm-jp.github.io/jawildtext/evaluation.html)
 gives equal weight to the three scores. Receipt matching ignores item order and
 does not test whether two values belong to the same line. Schema validity is
 reported separately. Task-specific prompt wording, normalization, parser and
-judge choices define this project's protocol. Check parity against the reference
+judge choices define the suite's protocol. Check parity against the reference
 evaluators before comparing these scores with published model cards.
