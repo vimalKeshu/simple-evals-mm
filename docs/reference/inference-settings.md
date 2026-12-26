@@ -17,8 +17,12 @@ backend. It is always sent explicitly, never left to the server's or API's defau
 
 A refitted request records the max_tokens it really sent in the trial (`max_tokens_sent`, at most 3 refits, each
 lower than the last); only an input longer than the context stays `context_overflow`. A larger `--max-output-tokens`
-is clamped to the endpoint maximum; both values are recorded. The judge follows the
-same rule (a cut-off verdict is `judge_failed`).
+is clamped to the endpoint maximum; both values are recorded. Registered judges follow the same rule.
+
+A [custom judge](../jobs/regrade.md#custom-judges) selected with `--judge-base-url`
+receives only `model` and `messages`. It uses the server's sampling and output defaults
+and omits the seed. Pin these settings on the server for reproducible comparisons.
+For all judges a cut-off verdict is `judge_failed`.
 
 ## Sampling
 

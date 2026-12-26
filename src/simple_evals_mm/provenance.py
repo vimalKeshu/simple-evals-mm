@@ -44,7 +44,7 @@ LOCK_FILE = "datasets.lock.json"
 # built and retried) shape trials, so they are generation-side.
 GENERATION = ("agent", "atif", "models", "dataset", "errors", "trial", "sources", "samplers", "samplers.base",
               "samplers.registry")
-VERIFICATION = ("verifiers", "metrics")
+VERIFICATION = ("verifiers", "metrics", "samplers.compatible_judge")
 # per API format, the sampler module that builds and sends the request (its imports under samplers/ count too)
 SAMPLER_MODULES = {"openai_chat_completions": ("samplers.openai_chat",),
                    "openai_responses": ("samplers.openai_responses",),

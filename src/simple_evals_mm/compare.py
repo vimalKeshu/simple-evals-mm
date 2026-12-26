@@ -301,8 +301,12 @@ def classify(name: str, facts: list[dict], repo: str, golden: Golden, changed=No
             notes.append(f"  verification {v[:8]} -> {vref[:8]}: {_files(files)} changed; the golden rewards are equal")
 
     if len({json.dumps(f["judge"], sort_keys=True) for f in facts}) > 1:
-        worse("regrade", "the judges differ: " + ", ".join(
-            f"{_short(f['job'])} {(f['judge'] or {}).get('model')}" for f in facts) + " (regrade with one --judge-model)")
+        labels = []
+        for f in facts:
+            judge = f["judge"] or {}
+            url = judge.get("base_url")
+            labels.append(f"{_short(f['job'])} {judge.get('model')}" + (f" at {url}" if url else ""))
+        worse("regrade", "the judges differ: " + ", ".join(labels) + " (regrade with the same judge settings)")
     if any("errors.py" in n for n in notes):
         notes.append("  the error policy (errors.py) changed: compare the failure counts per cause")
     return {"status": status, "notes": notes, "reference": {"generation": gref, "verification": vref}}

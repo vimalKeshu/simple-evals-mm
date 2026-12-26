@@ -152,7 +152,20 @@ python scripts/vlm_suite.py grade jobs/run-a --suite qa \
     --judge openai/gpt-5.1-2025-11-13
 ```
 
-For the Dense STVQA group use the local low-effort judge preset. Set
+For either `qa` or `dense`, you can also use an OpenAI-compatible Chat Completions
+judge. Set `JUDGE_API_KEY` in the shell or the checkout's ignored `.env` file.
+Give the model ID exactly as the server expects it, including any slashes.
+
+```bash
+python scripts/vlm_suite.py grade jobs/run-a --suite qa \
+    --judge org/model-v2 --judge-base-url https://judge.example.test/v1
+```
+
+Change `qa` to `dense` to grade Dense STVQA. To use a different key, add
+`--judge-api-key-name TEAM_API_KEY` and set `TEAM_API_KEY` locally.
+See [Custom judges](../jobs/regrade.md#custom-judges) for endpoint and privacy details.
+
+For Dense STVQA you can also use the local low-effort judge preset. Set
 `VLLM_BASE_URL` to the judge's OpenAI-compatible endpoint with its reasoning
 parser configured. Verify the served model ID before grading.
 

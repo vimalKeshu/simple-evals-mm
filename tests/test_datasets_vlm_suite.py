@@ -331,3 +331,68 @@ def test_bad_existing_lock_blocks_new_entries(tiny, data_lock, tmp_path):
     report = json.loads(output.read_text())
     assert report["datasets"]["chartqa_relaxed"]["status"] == "validated" and not report["ready"]
     assert data_lock.read_bytes() == before
+
+
+@pytest.mark.parametrize("group", ["qa", "dense"])
+def test_custom_judge_job(tiny, job_env, monkeypatch, tmp_path, capsys, group):
+    import os
+
+    import httpx
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    monkeypatch.delenv("OTHER_API_KEY", raising=False)
+    monkeypatch.setenv("JUDGE_API_KEY", "dummy-unused")
+    key = "dummy-grading-key"
+    (tmp_path / ".env").write_text(f"OTHER_API_KEY={key}\n")
+    root = "https://judge.example.test/v1"
+    opts = ["--judge-model", "org/custom", "--judge-base-url", root, "--judge-api-key-name", "OTHER_API_KEY"]
+    seen = []
+
+    def handle(self, request):
+        seen.append(request)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "correct: yes"}}]})
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
+    names = suite.SUITES[group]
+    entries = {}
+    for name in names:
+        ds = get_dataset(name)
+        entries[name] = {"revision": ds.revision, **datalock.digest(ds.load(), ds.file_fields)}
+    datalock.write({"datasets": entries})
+    job_env["sampler"] = FakeSampler(r"\boxed{赤}")
+    args = ["-d", ",".join(names), "-k", "1"]
+    assert job_env["run"](*args, *opts, "--dry-run", "--json") == 0
+    output = capsys.readouterr()
+    assert key not in output.out + output.err
+    plan = json.loads(output.out)["judge"]
+    assert plan["base_url_from"] == "--judge-base-url"
+    assert plan["config"]["base_url"] == root and plan["api_key_set"]
+    assert not seen
+    st = job_env["store"]()
+    if group == "dense":
+        assert job_env["run"](*args, *opts) == 0
+        assert job_env["sem"]("job", "regrade", st.dir) == 2
+        assert job_env["sem"]("job", "resume", "-p", st.dir) == 2
+        assert job_env["sem"]("job", "resume", "-p", st.dir, *opts) == 0
+    else:
+        assert job_env["run"](*args, "--generate-only") == 0
+        assert not seen
+        assert suite.main(["grade", st.dir, "--suite", group, "--judge", *opts[1:]]) == 0
+    assert len(job_env["sampler"].calls) == len(names)
+    assert len(seen) >= len(names)
+    for request in seen:
+        assert str(request.url) == root + "/chat/completions"
+        assert request.headers["authorization"] == "Bearer " + key
+        assert json.loads(request.content)["model"] == "org/custom"
+    for name in names:
+        assert st.read_verification_meta(name)["judge"]["base_url"] == root
+        assert st.read_verification(name)[1][1][0].reward == 1
+    output = capsys.readouterr()
+    assert key not in output.out + output.err
+    assert all(key.encode() not in p.read_bytes() for p in (tmp_path / "jobs").rglob("*") if p.is_file())
+
+
+def test_rules_refuse_custom_judge():
+    with pytest.raises(ValueError, match="only for qa and dense"):
+        suite.main(["grade", "jobs/example", "--suite", "rules", "--judge-base-url", "https://example.test/v1"])

@@ -361,6 +361,10 @@
   },
   "response": ["42", "", "stop"]
  },
+ "compatible judge": {
+  "messages": [{"content": "Score.", "role": "system"}, {"content": "Answer?", "role": "user"}],
+  "model": "org/model-v2"
+ },
  "gemini: effort None": {
   "config": {"max_output_tokens": 8192, "temperature": 0.0, "thinking_config": {"thinking_level": "LOW"}},
   "contents": {

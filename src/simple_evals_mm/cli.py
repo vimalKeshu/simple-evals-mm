@@ -38,7 +38,7 @@ from simple_evals_mm import checks, errors, runner
 from simple_evals_mm import dataset as dataset_mod
 from simple_evals_mm import store as store_mod
 from simple_evals_mm.models import task_checksum
-from simple_evals_mm.samplers import registry
+from simple_evals_mm.samplers import compatible_judge, registry
 
 
 def _csv(v: str) -> list[str]:
@@ -66,6 +66,14 @@ def _dataset_kv(items: list[str] | None) -> dict:
             raise SystemExit(f"--dataset-arg expects dataset.key=value, got {k!r}")
         out.setdefault(ds, {})[key] = v
     return out
+
+
+def add_judge_options(p, *, suite: bool = False, default: str = "") -> None:
+    flags = ("--judge", "--judge-model") if suite else ("--judge-model",)
+    p.add_argument(*flags, dest="judge_model", metavar="MODEL",
+                   help="registered judge slug or exact model ID with --judge-base-url" + default)
+    p.add_argument("--judge-base-url", metavar="URL", help="OpenAI-compatible judge API root, including /v1 if required")
+    p.add_argument("--judge-api-key-name", metavar="VAR", help="judge key environment variable (default JUDGE_API_KEY)")
 
 
 def _run_parser(sub) -> None:
@@ -99,7 +107,7 @@ def _run_parser(sub) -> None:
     a("-a", "--agent", help="agent (direct)")
     a("--agent-arg", action="append", help="agent argument k=v")
     a("-e", "--env", help="environment for tools (not implemented in step 1)")
-    a("--judge-model", help=f"judge for judge-verified datasets (default {registry.DEFAULT_JUDGE})")
+    add_judge_options(p, default=f" (default {registry.DEFAULT_JUDGE})")
     a("--generate-only", action="store_true", default=None, help="generate trials only; verify later with `sem job regrade`")
     a("--base-url", help="API base URL (else <PROVIDER>_BASE_URL, else the provider default); not stored")
     a("--request-timeout-s", type=float, help="per-request client timeout in seconds (default: served engines 6 h, "
@@ -130,6 +138,7 @@ def _run_parser(sub) -> None:
 def build_config(args) -> dict:
     """DEFAULTS < YAML (-c) < CLI options."""
     cfg = dict(runner.DEFAULTS)
+    y = {}
     if args.config:
         import yaml
 
@@ -145,7 +154,7 @@ def build_config(args) -> dict:
         cfg.update(y)
     cli = {k: getattr(args, k) for k in ("model", "datasets", "job_name", "n_attempts", "n_concurrent",
                                          "n_tasks", "include", "exclude", "preset", "effort", "max_output_tokens", "temperature",
-                                         "top_p", "top_k", "provider", "quantization", "agent", "env", "judge_model",
+                                         "top_p", "top_k", "provider", "quantization", "agent", "env", *runner.JUDGE_OPTIONS,
                                          "generate_only", "api_key_name", "api_format", "jobs_dir", "allow_dirty",
                                          "skip_preflight", "server", "from_job", "reuse_unchanged",
                                          "allow_data_mismatch", "request_timeout_s")}
@@ -160,6 +169,8 @@ def build_config(args) -> dict:
     if args.agent_arg:
         cli["agent_args"] = {**cfg["agent_args"], **_kv(args.agent_arg)}
     cfg.update({k: v for k, v in cli.items() if v is not None})
+    model = args.judge_model if args.judge_model is not None else y.get("judge_model")
+    compatible_judge.validate(model, cfg["judge_base_url"], cfg["judge_api_key_name"])
     if cfg.get("env"):
         raise SystemExit("-e/--env: environments are not implemented yet")
     return cfg
@@ -221,8 +232,8 @@ def dry_run(cfg: dict, base_url: str | None, estimate_from: list[str] | None = N
             info["load_error"] = f"{type(e).__name__}: {e}"[:300]
         out["datasets"][name] = info
     if judge_needed and not cfg.get("generate_only"):
-        jspec = registry.resolve(cfg["judge_model"])
-        out["judge"] = {**jspec.resolution(), **_prepared_config(registry.make_sampler(jspec))}
+        jspec = runner.sampler_spec(cfg, judge=True)
+        out["judge"] = {**jspec.resolution(), **_prepared_config(runner.make_judge(jspec, cfg.get("judge_base_url")))}
     code: dict = {}
     try:
         code = checks.start_checks(allow_dirty=True, do_import=False)
@@ -390,6 +401,7 @@ def print_plan(plan: dict) -> None:
         j = plan["judge"]
         eff = ((j.get("settings") or {}).get("effort") or {}).get("value")
         print(f"judge     {j['provider']}/{j['model']}" + (f" (effort {eff})" if eff else "")
+              + (f" via {j['config']['base_url']} ({j['api_key_var']})" if j["provider"] == "compatible" else "")
               + (f"; prepare FAILED: {j['prepare_error']}" if j.get("prepare_error") else ""))
     if plan.get("server"):
         sv = plan["server"]
@@ -462,7 +474,8 @@ def _run(cfg: dict, base_url: str | None, drop_causes: set[str] | None = None) -
                 print(f"[resume] dropped {runner.drop_failed(st, drop_causes)} trial(s)")
             runner.run_trials(job)
             if not job.cfg.get("generate_only"):
-                runner.verify_job(job.store, judge_model=job.cfg.get("judge_model"), allow_dirty=bool(cfg.get("allow_dirty")))
+                runner.verify_job(job.store, **{k: job.cfg.get(k) for k in runner.JUDGE_OPTIONS},
+                                  allow_dirty=bool(cfg.get("allow_dirty")))
     except errors.UserError as e:  # expected: one line. Anything else propagates to main (full traceback)
         print(f"error: {e}", file=sys.stderr)
         return 2
@@ -516,7 +529,8 @@ def cmd_job(args) -> int:
     if args.job_cmd == "regrade":
         try:
             with st.lock():
-                ids = runner.verify_job(st, args.dataset, judge_model=args.judge_model, max_retries=args.max_retries,
+                ids = runner.verify_job(st, args.dataset, **{k: getattr(args, k) for k in runner.JUDGE_OPTIONS},
+                                        max_retries=args.max_retries,
                                         allow_dirty=args.allow_dirty, allow_task_change=args.allow_task_change)
         except errors.UserError as e:
             print(f"error: {e}", file=sys.stderr)
@@ -551,6 +565,11 @@ def cmd_job(args) -> int:
             if bad:
                 raise SystemExit(f"unknown error type(s) {sorted(bad)} (known: {', '.join(errors.POLICY)})")
         cfg = st.read_config()
+        if any(getattr(args, k) is not None for k in runner.JUDGE_OPTIONS):
+            compatible_judge.validate(args.judge_model, args.judge_base_url, args.judge_api_key_name)
+            cfg.update({k: getattr(args, k) for k in runner.JUDGE_OPTIONS})
+        elif cfg.get("judge_base_url") and not args.dry_run and not cfg.get("generate_only"):
+            raise errors.ConfigError("repeat --judge-model and --judge-base-url to resume with a custom judge")
         if args.n_concurrent:
             cfg["n_concurrent"] = args.n_concurrent
         if args.request_timeout_s:
@@ -891,7 +910,7 @@ def make_parser() -> argparse.ArgumentParser:
             p.add_argument("--json", action="store_true")
         if name == "regrade":
             p.add_argument("-d", "--dataset", type=_csv)
-            p.add_argument("--judge-model")
+            add_judge_options(p)
             p.add_argument("-r", "--max-retries", type=int, help="default: the job's retry config")
             p.add_argument("--allow-dirty", action="store_true", help="verify from a dirty tree (recorded, dirty.diff kept)")
             p.add_argument("--allow-task-change", action="store_true",
@@ -912,6 +931,7 @@ def make_parser() -> argparse.ArgumentParser:
             p.add_argument("--json", action="store_true")
             p.add_argument("--strict", action="store_true", help="exit 1 on any ⚠ whose status is not explained")
         if name == "resume":
+            add_judge_options(p)
             p.add_argument("-f", "--filter-error-type", action="append", help="drop trials with this failure cause first")
             p.add_argument("-n", "--n-concurrent", type=int)
             p.add_argument("--request-timeout-s", type=float, help="per-request client timeout (s)")

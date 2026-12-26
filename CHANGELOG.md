@@ -7,6 +7,10 @@ version does not decide whether two results are comparable: `sem jobs compare` d
 
 ## Unreleased
 
+- Use an OpenAI-compatible Chat Completions judge with an exact model ID,
+  `--judge-base-url` and `JUDGE_API_KEY` in VLM grading, `sem run`, regrades and resumes.
+  Use `--judge-api-key-name` to select a different credential variable.
+
 - Use `scripts/vlm_suite.py` with a provider-qualified model slug. Generation accepts SEM's
   `--preset`, `--effort` and repeated `--model-arg` options. The default readiness file is
   `vlm-readiness.json` in the data directory.

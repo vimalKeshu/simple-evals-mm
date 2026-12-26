@@ -67,15 +67,17 @@ def generate(args, suite: dict) -> int:
                      "--generate-only", *options])
 
 
-def grade(job: str, group: str, judge: str | None, slides: str = "stockmark") -> int:
-    if (group == "rules") != (judge is None):
+def grade(job: str, group: str, judge: str | None, slides: str = "stockmark", *,
+          judge_base_url: str | None = None, judge_api_key_name: str | None = None) -> int:
+    options = {"--judge-model": judge, "--judge-base-url": judge_base_url, "--judge-api-key-name": judge_api_key_name}
+    if (group == "rules" and any(v is not None for v in options.values())) or (group != "rules" and not judge):
         raise ValueError("use --judge only for qa and dense, where it is required")
     suite = selection(group, slides)
     missing = set(suite) - set(JobStore.from_path(job).datasets())
     if missing:
         raise ValueError(f"{job} lacks datasets {sorted(missing)}")
     return cli.main(["job", "regrade", job, "-d", ",".join(suite),
-                     *(["--judge-model", judge] if judge else [])])
+                     *(f"{k}={v}" for k, v in options.items() if v is not None)])
 
 
 def read_dataset(store: JobStore, name: str) -> dict:
@@ -250,7 +252,7 @@ def main(argv=None):
         if command == "grade":
             p.add_argument("job")
             p.add_argument("--suite", choices=["rules", "qa", "dense"], required=True)
-            p.add_argument("--judge", help="SEM judge slug for qa or dense")
+            cli.add_judge_options(p, suite=True)
         else:
             p.add_argument("--suite", choices=SUITES, default="all")
         if command == "generate":
@@ -286,7 +288,8 @@ def main(argv=None):
             return generate(args, suite)
     elif args.command == "grade":
         with sources.cache_only():
-            return grade(args.job, args.suite, args.judge, args.slides)
+            return grade(args.job, args.suite, args.judge_model, args.slides,
+                         judge_base_url=args.judge_base_url, judge_api_key_name=args.judge_api_key_name)
     else:
         doc = report([args.baseline] + ([args.candidate] if args.candidate else []), suite)
         args.output.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

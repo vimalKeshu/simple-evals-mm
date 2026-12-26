@@ -21,6 +21,35 @@ earlier ones stay as history. Use it after a verifier or judge change between ve
 
 Options: `-d` the datasets to regrade, `--judge-model` another judge, `-r` judge retries.
 
+## Custom judges
+
+To use an OpenAI-compatible Chat Completions server, set `JUDGE_API_KEY` in your
+shell or in the ignored `.env` file at the checkout root. The shell takes precedence.
+For a local server that ignores authentication, a placeholder such as `unused` works.
+Supply the exact model ID and the API root, including the version path if needed.
+
+```bash
+sem job regrade jobs/NAME -d jdocqa \
+    --judge-model org/model-v2 --judge-base-url https://judge.example.test/v1
+```
+
+SEM appends `/chat/completions` and sends the key as a bearer token. With
+`--judge-base-url`, the entire model ID goes to the server without a preset lookup.
+Without that option, `--judge-model` selects a registered provider and model as usual.
+The candidate's `--base-url` and `--api-key-name` remain independent.
+
+To reuse an existing credential, add `--judge-api-key-name TEAM_API_KEY`. Use an uppercase
+environment variable name ending in `_KEY` or `_TOKEN`. Keep the key value out of commands,
+YAML and URLs. SEM records the judge model and base URL for comparison. The server
+receives the grading prompt, which may include questions, references, predictions and
+images. Use a trusted endpoint and HTTPS for remote services.
+
+The same options work on `sem run` and `sem job resume`. Repeat the custom options
+when resuming a job that grades answers or when regrading. This lets you choose where
+to send your credentials even when a job came from another machine. Changing the
+judge only requires regrading the stored answers. Use the same judge model, URL and
+server settings for runs you plan to compare.
+
 ## Tasks that changed since generation
 
 Every trial's task is checked against the reloaded task (its `task_checksum`). When some differ, the regrade renders

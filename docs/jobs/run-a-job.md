@@ -29,6 +29,8 @@ and generates nothing.
 | `-n N` | concurrent trials (one pool over every dataset and attempt) |
 | `-l N`, `-t ID`, `-i GLOB`, `-x GLOB` | a fixed sample of N tasks (the same in every job), task ids, include / exclude globs |
 | `--judge-model` | the judge of judge-verified datasets (default `openrouter/openai/gpt-6-luna`) |
+| `--judge-base-url` | API root for a [custom judge](regrade.md#custom-judges). Pass the exact model ID with `--judge-model`. |
+| `--judge-api-key-name` | environment variable holding the custom judge credential (default `JUDGE_API_KEY`) |
 | `--generate-only` | store trials only; verify later with [`sem job regrade`](regrade.md) |
 | `--job-name` | the directory name (default: the start time); the same name resumes ([Resume](resume.md)) |
 
@@ -69,6 +71,15 @@ retry:
 The keys not shown (`n_tasks`, `include` / `exclude`, `provider`, `quantization`, `server`, ...) are the long forms
 of the CLI options (`sem run --help`).
 
+For a [custom judge](regrade.md#custom-judges), replace the `judge_model` setting above
+with the following YAML. Set the key separately in your shell or `.env`.
+
+```yaml
+judge_model: org/model-v2
+judge_base_url: https://judge.example.test/v1
+judge_api_key_name: JUDGE_API_KEY
+```
+
 ## Environment variables
 
 The environment holds only secrets (read from `.env` at the repository root) and machine-local locations; nothing in
@@ -76,6 +87,7 @@ it changes prompts, sampling or rewards.
 
 | Variable | Use |
 |---|---|
+| `JUDGE_API_KEY` | custom Chat Completions judge selected with `--judge-base-url` |
 | `OPENROUTER_API_KEY` | every `openrouter/...` model and the default judge |
 | `OPENAI_API_KEY`, `AZURE_OPENAI_KEY[_GPT5]` + `AZURE_OPENAI_ENDPOINT[_GPT5]` | `openai/...`, `azure/...` |
 | `GEMINI_API_KEY` (or Vertex: `GEMINI_PROJECT_ID`, `GEMINI_LOCATION`) | `gemini/...`, `vertex/...` |

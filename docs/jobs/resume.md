@@ -12,6 +12,14 @@ The same, from the stored config:
 sem job resume -p jobs/NAME
 ```
 
+For a [custom judge](regrade.md#custom-judges), repeat the model, API root and
+any custom key variable name when resuming a job that grades answers.
+
+```bash
+sem job resume -p jobs/NAME --judge-model org/model-v2 \
+    --judge-base-url https://judge.example.test/v1
+```
+
 Also regenerate the trials that failed transiently:
 
 ```bash

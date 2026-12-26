@@ -70,6 +70,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import statistics
 import subprocess
 from collections import Counter
@@ -524,6 +525,7 @@ def judge_identity(jconf: dict | None) -> dict | None:
         return None
     ep = jconf.get("endpoint") or {}
     return {"model": f"{jconf.get('provider')}/{jconf.get('model')}" if jconf.get("provider") else jconf.get("model"),
+            **({"base_url": jconf.get("base_url")} if jconf.get("provider") == "compatible" else {}),
             "settings": {k: v.get("value") for k, v in (jconf.get("settings") or {}).items()
                          if isinstance(v, dict) and v.get("value") is not None} or None,
             "served": {k: ep[k] for k in ("canonical_slug", "version", "tag", "quantization") if ep.get(k)} or None}
@@ -598,7 +600,8 @@ def reproduce_command(cfg: dict) -> str:
     parts = ["sem run", "-m", cfg.get("model") or "?", "-d", ",".join(cfg.get("datasets") or [])]
     opts = (("preset", "--preset"), ("effort", "--effort"), ("max_output_tokens", "--max-output-tokens"),
             ("temperature", "--temperature"), ("top_p", "--top-p"), ("top_k", "--top-k"), ("provider", "--provider"),
-            ("quantization", "--quantization"), ("judge_model", "--judge-model"))
+            ("quantization", "--quantization"), ("judge_model", "--judge-model"),
+            ("judge_base_url", "--judge-base-url"), ("judge_api_key_name", "--judge-api-key-name"))
     k = cfg.get("n_attempts")
     if isinstance(k, dict):  # -k only when the plan differs from every dataset's default attempts
         try:
@@ -613,7 +616,7 @@ def reproduce_command(cfg: dict) -> str:
         parts += ["-k", str(k)]
     for k, flag in opts:
         if cfg.get(k) is not None:
-            parts += [flag, str(cfg[k])]
+            parts += [flag, shlex.quote(str(cfg[k]))]
     for k, v in (cfg.get("model_args") or {}).items():
         parts += ["--model-arg", f"{k}={json.dumps(v) if not isinstance(v, str) else v}"]
     for ds, args in (cfg.get("dataset_args") or {}).items():

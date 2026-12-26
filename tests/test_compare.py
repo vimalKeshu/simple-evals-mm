@@ -97,6 +97,14 @@ def test_another_judge_needs_a_regrade():
     assert r["status"] == "regrade" and "j1" in r["notes"][0] and "j2" in r["notes"][0]
 
 
+def test_same_judge_model_on_different_servers_needs_a_regrade():
+    jobs = [facts(name, judge={"model": "compatible/org/model", "base_url": f"https://{name}.example.test/v1"})
+            for name in ("one", "two")]
+    result = compare.classify("ds", jobs, ".", FakeGolden(), changed=changed_with({}))
+    assert result["status"] == "regrade"
+    assert all(j["judge"]["base_url"] in result["notes"][0] for j in jobs)
+
+
 def test_settings_compare_after_defaults():
     # a default and the same value given explicitly are equal; permissions do not count; an older lock: given args
     conf = {"revision": "r", "start": "2025-02-01", "end": "2025-05-01"}

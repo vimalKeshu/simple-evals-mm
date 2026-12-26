@@ -32,7 +32,7 @@ from simple_evals_mm import store as store_mod
 from simple_evals_mm import trial as trial_mod
 from simple_evals_mm.agent import get_agent
 from simple_evals_mm.models import TrialResult, task_checksum
-from simple_evals_mm.samplers import registry
+from simple_evals_mm.samplers import compatible_judge, registry
 from simple_evals_mm.samplers.base import endpoint_lock, lock_config
 from simple_evals_mm.serving import manifest as server_mf
 
@@ -40,13 +40,14 @@ from simple_evals_mm.serving import manifest as server_mf
 # job_name / jobs_dir; concurrency, retries and the verification settings are added here).
 # The server manifest's PATH and --from are runtime-only too: the manifest digest is compared through lock.json, and a
 # derived job's copies are already in its trial files.
-RUNTIME_ONLY = ("job_name", "jobs_dir", "n_concurrent", "retry", "generate_only", "judge_model", "allow_dirty",
+JUDGE_OPTIONS = ("judge_model", "judge_base_url", "judge_api_key_name")
+RUNTIME_ONLY = ("job_name", "jobs_dir", "n_concurrent", "retry", "generate_only", *JUDGE_OPTIONS, "allow_dirty",
                 "skip_preflight", "server", "from_job", "reuse_unchanged", "allow_data_mismatch", "request_timeout_s")
 RESUME_REFUSED = "job directory already exists and cannot be resumed with a different config"
 FROM_HINT = ("continue in a new job directory with `sem run --from JOB` (it reuses / regrades / reruns the stored trials "
              "per trial)")
 # runtime-only options recorded per session in lock.json `sessions`
-SESSION_OPTIONS = ("n_concurrent", "retry", "judge_model", "generate_only", "skip_preflight", "allow_dirty", "server",
+SESSION_OPTIONS = ("n_concurrent", "retry", *JUDGE_OPTIONS, "generate_only", "skip_preflight", "allow_dirty", "server",
                    "from_job", "reuse_unchanged", "allow_data_mismatch", "request_timeout_s")
 # Trials that mean the endpoint, not the task, failed: the circuit breaker counts endpoint_unavailable and
 # connection-level failures (refused, DNS, TLS; provider_failed with exception_info.connection). Rate limits, 5xx and
@@ -67,7 +68,8 @@ DEFAULTS: dict = {
     "n_concurrent": 4, "n_tasks": None, "task_ids": None, "include": None, "exclude": None,
     "preset": None, "effort": None, "max_output_tokens": None, "temperature": None, "top_p": None, "top_k": None, "provider": None,
     "quantization": None, "model_args": {}, "dataset_args": {}, "agent": "direct", "agent_args": {}, "env": None,
-    "judge_model": registry.DEFAULT_JUDGE, "generate_only": False, "api_key_name": None, "api_format": None,
+    "judge_model": registry.DEFAULT_JUDGE, "judge_base_url": None, "judge_api_key_name": None,
+    "generate_only": False, "api_key_name": None, "api_format": None,
     "allow_dirty": False, "skip_preflight": False,
     # run datasets whose data differs from datasets.lock (or have no entry): recorded in lock.json datasets[name]
     # (data_lock "mismatch", data_mismatch); the leaderboard build refuses such jobs
@@ -175,7 +177,7 @@ def select_tasks(tasks: list, task_ids=None, include=None, exclude=None, n_tasks
 
 def sampler_spec(cfg: dict, slug: str | None = None, judge: bool = False, base_url: str | None = None):
     if judge:
-        return registry.resolve(slug or cfg["judge_model"])
+        return compatible_judge.resolve(slug or cfg["judge_model"], cfg.get("judge_base_url"), cfg.get("judge_api_key_name"))
     return registry.resolve(
         cfg["model"], preset=cfg.get("preset"), effort=cfg.get("effort"), max_output_tokens=cfg.get("max_output_tokens"),
         temperature=cfg.get("temperature"),
@@ -183,6 +185,12 @@ def sampler_spec(cfg: dict, slug: str | None = None, judge: bool = False, base_u
         quantization=cfg.get("quantization"), model_args=cfg.get("model_args"), base_url=base_url,
         api_key_name=cfg.get("api_key_name"), api_format=cfg.get("api_format"),
         request_timeout_s=cfg.get("request_timeout_s"))
+
+
+def make_judge(spec, base_url: str | None):
+    if spec.provider == "compatible":
+        return compatible_judge.CompatibleJudge(spec, base_url=base_url)
+    return registry.make_sampler(spec)
 
 
 def model_identity(spec, sconf: dict) -> dict:
@@ -355,8 +363,8 @@ def start_job(cfg: dict, base_url: str | None = None) -> Job:
     dsets = load_datasets(cfg)
     cfg = {**cfg, "n_attempts": resolve_attempts(cfg.get("n_attempts"), dsets)}  # recorded per dataset
     job = Job(cfg=cfg, store=st, lock={}, sampler=sampler, agent=agent, server_manifest=manifest)
-    judge_spec = registry.resolve(cfg["judge_model"]) if any(d.needs_judge for d in dsets.values()) else None
-    judge = registry.make_sampler(judge_spec) if judge_spec is not None else None
+    judge_spec = sampler_spec(cfg, judge=True) if any(d.needs_judge for d in dsets.values()) else None
+    judge = make_judge(judge_spec, cfg.get("judge_base_url")) if judge_spec is not None else None
     if not cfg.get("skip_preflight"):
         verify = not cfg.get("generate_only")
         problems = preflight(sampler, judge if verify else None, dsets, verify=verify,
@@ -723,7 +731,8 @@ def run_trials(job: Job) -> None:
 
 # ---------------------------------------------------------------- verification
 def verify_job(st: store_mod.JobStore, datasets: list[str] | None = None, judge_model: str | None = None,
-               max_retries: int | None = None, allow_dirty: bool = False, allow_task_change: bool = False) -> dict[str, str]:
+               max_retries: int | None = None, allow_dirty: bool = False, allow_task_change: bool = False, *,
+               judge_base_url: str | None = None, judge_api_key_name: str | None = None) -> dict[str, str]:
     """Verify every complete attempt of the job's datasets; a new verification id per dataset. Returns {dataset: id}.
     A dataset whose reloaded tasks differ from the generated trials (task_checksum) is verified when every changed
     trial's request, rendered from the reloaded task (derive.request_change), is identical to the one it sent: an
@@ -731,7 +740,7 @@ def verify_job(st: store_mod.JobStore, datasets: list[str] | None = None, judge_
     current checksums, and the data now verified against: revision, tasks_sha256, n_tasks, data_lock). Otherwise it is
     not verified unless allow_task_change (the changed task ids are then recorded as `task_changes`)."""
     cfg, lock = st.read_config(), st.read_lock()
-    judge_slug = judge_model or cfg.get("judge_model") or registry.DEFAULT_JUDGE
+    compatible_judge.validate(judge_model, judge_base_url, judge_api_key_name)
     judge = None
     retry = {**DEFAULTS["retry"], **(cfg.get("retry") or {})}
     if max_retries is not None:
@@ -749,7 +758,11 @@ def verify_job(st: store_mod.JobStore, datasets: list[str] | None = None, judge_
             continue
         ds = dataset_mod.get_dataset(entries.get(name, name), **(cfg.get("dataset_args") or {}).get(name, {}))
         if ds.needs_judge and judge is None:
-            judge = registry.make_sampler(registry.resolve(judge_slug))
+            # A downloaded job must never direct a local API key to a stored custom URL.
+            if judge_model is None and cfg.get("judge_base_url"):
+                raise JobError("specify --judge-model and --judge-base-url again, or select a registered --judge-model")
+            model = judge_model or cfg.get("judge_model") or registry.DEFAULT_JUDGE
+            judge = make_judge(compatible_judge.resolve(model, judge_base_url, judge_api_key_name), judge_base_url)
             judge.prepare()
         with datalock.track(name, allow=True) as rec:  # the task checksums below decide (task_changes)
             loaded = ds.load()

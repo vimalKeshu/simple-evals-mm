@@ -92,6 +92,14 @@ sem job regrade jobs/qwen38-27b__low \
     --judge-model openrouter/openai/gpt-6-luna
 ```
 
+To use a [custom Chat Completions judge](jobs/regrade.md#custom-judges), set
+`JUDGE_API_KEY` locally and supply the model ID and API root.
+
+```bash
+sem job regrade jobs/NAME --judge-model org/model-v2 \
+    --judge-base-url https://judge.example.test/v1
+```
+
 Verify the recorded file hashes:
 
 ```bash
