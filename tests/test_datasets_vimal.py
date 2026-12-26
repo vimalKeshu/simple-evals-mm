@@ -1,0 +1,243 @@
+"""End-to-end, offline fixtures for every dataset in the Japanese VLM study."""
+
+import itertools
+import json
+import zipfile
+
+import pytest
+
+from scripts import vimal_benchmarks as suite
+from simple_evals_mm import cli, compare, datalock, runner, sources
+from simple_evals_mm.dataset import get_dataset
+from simple_evals_mm.models import Task
+from simple_evals_mm.samplers import registry
+from simple_evals_mm.tasks import vqa_data
+from simple_evals_mm.tasks.document_metrics import edit_distance, score_anls, score_chart
+from simple_evals_mm.tasks.japanese_choices import score_options
+from simple_evals_mm.tasks.jawildtext_release import _final_box, score_ocr
+from simple_evals_mm.tasks.receipt_metrics import HEADERS, score_receipt
+from tests import golden
+from tests.fakes import FakeSampler, png, png_bytes, trial
+
+RECEIPT = {**dict.fromkeys(HEADERS), "store_name": "東京屋", "total_amount": "1,080円", "tax_amount": "80円",
+           "line_items": [{"item_name": "茶", "item_price": "540"}] * 2}
+
+
+@pytest.fixture
+def tiny(tmp_path, monkeypatch):
+    root = tmp_path / "data"
+    monkeypatch.setenv("SEM_DATA_DIR", str(root))
+    root.mkdir()
+    image = png(root / "doc.png")
+    red, blue = ({"bytes": png_bytes(c), "path": None} for c in ("red", "blue"))
+    common = {"image": red, "original_id": "one", "question": "何色？", "answer": "赤"}
+    choices = ["red", "blue", "green", "yellow"]
+    cv = {**common, "options": choices, "answer": 0}
+
+    def jam(subset, **kw):
+        if subset.startswith("CVQA"):
+            return [cv]
+        return [{**common, "images": [red, blue]}]
+
+    def hf(repo, revision, split, config=None):
+        assert len(revision) == 40
+        if repo == "JMMMU/JMMMU-Pro":
+            assert split == "test" and config in ("vision", "standard")
+            row = {"id": "pair", "options": repr(choices), "subject": "Art", "answer": "A"}
+            if config == "standard":
+                return [{**row, "question": "二枚を比較", "image_1": red, "image_2": blue}]
+            return [{**row, "image": blue}]
+        if repo == "llm-jp/MECHA-ja":
+            assert (split, config) == ("test", "v2")
+            return [{**cv, "id": "m", "answer": [0, 2], "knowledge_type": "common"}]
+        if repo == "llm-jp/jawildtext":
+            assert split == "train"
+            if config == "board_vqa":
+                return [common]
+            if config == "handwriting_ocr":
+                return [{"image": red, "image_id": "hand", "polygons": [{"text": "猫"}, {"text": "犬"}]}]
+            assert config == "receipt_kie"
+            fields = {k: {"value": RECEIPT[k], "polygon_ids": ["x"]} for k in HEADERS}
+            fields["line_items"] = [{k: {"value": v} for k, v in row.items()} for row in RECEIPT["line_items"]]
+            return [{"image": red, "image_id": "bill", "fields": fields}]
+        if repo == "xai-org/RealworldQA":
+            return [{**common, "answer": "Yes"}]
+        return [{**common, "question_id": 7}]
+
+    monkeypatch.setattr(sources, "jammeval", jam)
+    monkeypatch.setattr(sources, "hf_dataset", hf)
+    doc = tmp_path / "doc.jsonl"
+    doc.write_text(json.dumps({"image": image, "question_id": 1, "question": "Color?", "answer": ["Red", "RED!"]}))
+    human = tmp_path / "human.jsonl"
+    human.write_text(json.dumps({"image": image, "question_id": -1, "question": "Value?", "answer": "100"}))
+    archive = tmp_path / "ChartQA Dataset.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        prefix = "ChartQA Dataset/test/"
+        z.writestr(prefix + "test_augmented.json", json.dumps([{"imgname": "z.png", "query": "How many?", "label": "0"}]))
+        z.writestr(prefix + "png/z.png", png_bytes("blue"))
+    monkeypatch.setattr(vqa_data, "_hf", lambda *args: str(archive))
+    monkeypatch.setattr(vqa_data, "ensure", lambda name: str(human if name == "chartqa" else doc))
+
+
+@pytest.mark.parametrize("name", suite.SUITES["all"])
+def test_loader_to_grade(name, tiny, tmp_path):
+    ds = get_dataset(name)
+    tasks = ds.load()
+    assert ds.needs_judge == (name not in suite.RULES)
+    assert len(tasks) == (2 if name == "chartqa_relaxed" else 1)
+    if name == "chartqa_relaxed":
+        assert [t.category for t in tasks] == ["human", "augmented"]
+    replies = {"cvqaja_direct": "Ａ", "jmmmu_verified": "A", "jmmmu_pro_ja": "A", "mechaja_v2_full": "C,A",
+               "docvqa_anls": "red", "infovqa_anls": "red", "realworldqa_rule": "Yes.",
+               "jawildtext_receipt": json.dumps(RECEIPT), "jawildtext_handwriting": "猫\r\n犬",
+               "jawildtext_dense": r"read \boxed{赤}"}
+    snap = {"tasks": [], "cases": []}
+    for task in tasks:
+        msg, = ds.prompt(task)
+        assert len(msg.images) == (2 if name in ("jmmmu_verified", "jamultiimage") else 1)
+        if name == "jmmmu_pro_ja":
+            assert "red" not in msg.text
+        snap["tasks"].append({"id": task.id, "prompt": msg.text, "images": len(msg.images)})
+        for text, expected in [(replies.get(name, str(task.answer)), 1.0), ("?", 0.0)]:
+            judge = FakeSampler("correct: yes" if expected else "correct: no")
+            result = ds.verify_trial(task, trial(ds, task, FakeSampler(text), tmp_path), judge)
+            assert result.reward == expected
+            assert bool(judge.calls) == (ds.needs_judge and (name != "jawildtext_dense" or bool(expected)))
+            if name == "jawildtext_dense" and expected:
+                snap["judge_prompt"] = judge.calls[0][0].text
+            snap["cases"].append([result.method, result.reward, result.details])
+    if name in suite.RULES or name == "jawildtext_dense":
+        golden.check("datasets_rules", name, snap)
+
+
+def test_aliases_preserve_task_hashes(tiny):
+    for name, origin in (("cvqaja_direct", "cvqaja"), ("docvqa_anls", "docvqa"), ("infovqa_anls", "infovqa"),
+                         ("realworldqa_rule", "realworldqa"), ("jawildtext_dense", "jawildtext")):
+        new, old = get_dataset(name), get_dataset(origin)
+        assert new.revision == old.revision
+        assert datalock.digest(new.load(), new.file_fields) == datalock.digest(old.load(), old.file_fields)
+
+
+def test_distance_matches_dynamic_program():
+    strings = ["".join(parts) for n in range(5) for parts in itertools.product("あb", repeat=n)]
+    for a, b in itertools.product(strings, repeat=2):
+        prev = list(range(len(b)+1))
+        for i, x in enumerate(a):
+            row = [i+1]
+            for j, y in enumerate(b):
+                row.append(min(row[-1]+1, prev[j+1]+1, prev[j]+int(x != y)))
+            prev = row
+        assert edit_distance(a, b) == prev[-1]
+    assert edit_distance("あ"*300, "あ"*299+"い") == 1
+    assert score_anls(Task("d", answer=["abc", "12"]), "13")[0] == 0.5
+    assert score_anls(Task("d", answer=["abc"]), "a")[0] == 0
+    assert score_ocr(Task("h", answer="Ａ　Ｂ"), "A B")[0] == 1
+    assert score_ocr(Task("h", answer="猫"), "abce")[0] == 0
+
+
+@pytest.mark.parametrize(("ref", "pred", "valid"), [
+    ("-100", "-105", True), ("0", "0.0", True), ("0", "0.001", False), ("20%", "0.21", True),
+    ("100", "105.01", False), ("yes", "YES", True), ("2", "NaN", False), ("2", "2 or 3", False)])
+def test_chart(ref, pred, valid):
+    assert score_chart(Task("test", answer=ref), pred)[0] == float(valid)
+
+
+def test_parse_failures(tiny, tmp_path):
+    task = Task("m", data={"letters": ["A", "B", "C"], "multiple": True}, answer=["A", "C"])
+    for bad in ("", "D", "A", "A,C,C", "A or C", "A,C,B"):
+        assert score_options(task, bad)[0] == 0
+    assert _final_box(r"\boxed{A} then \boxed{x_{y}}") == "x_{y}"
+    assert _final_box(r"\boxed{A} then \boxed{B") is None
+    ds = get_dataset("jawildtext_dense")
+    item, = ds.load()
+    result = ds.verify_trial(item, trial(ds, item, FakeSampler(r"\boxed{犬}"), tmp_path), FakeSampler("??"))
+    assert result.reward is None and result.cause == "judge_failed"
+
+
+def test_receipt_scoring():
+    task = Task("bill", answer=RECEIPT)
+    for bad in ("{", "[]", '{"a":1,"a":1}', '{"a":NaN}'):
+        assert score_receipt(task, bad)[0] == 0
+    pred = RECEIPT | {"total_amount": "￥１，０８０円"}
+    assert score_receipt(task, json.dumps(pred))[0] == 1
+    pred = RECEIPT | {"line_items": RECEIPT["line_items"][:1]}
+    score, _, details = score_receipt(task, json.dumps(pred))
+    assert score == pytest.approx(10/12) and details["missing"] == 2
+    pred = RECEIPT | {"total_amount": "80円", "tax_amount": "1,080円"}
+    details = score_receipt(task, json.dumps(pred))[2]
+    assert details["possible_total_tax_swap"] and not details["field_correct"]["tax_amount"]
+    assert "time" not in details["field_correct"]
+
+
+def test_model_configurations():
+    judge = registry.make_sampler(registry.resolve("vllm/openai/gpt-oss-20b", max_output_tokens=1024))
+    assert judge.request_body()["reasoning_effort"] == "low"
+    assert sum(suite.SUITES["all"].values()) == 25147
+    assert len(suite.RULES) == 10
+
+
+@pytest.mark.parametrize(("model", "provider"), [("qwen", "vllm"), ("sarashina", "hf")])
+def test_generate_command(monkeypatch, model, provider):
+    def inspect(argv):
+        cfg = cli.build_config(cli.make_parser().parse_args(argv))
+        assert cfg["generate_only"] and cfg["n_attempts"] == 1 and cfg["n_tasks"] == 2
+        assert cfg["datasets"] == list(suite.SUITES["all"])
+        spec = runner.sampler_spec(cfg)
+        assert spec.provider == provider and spec.sampling["temperature"] == 0
+        assert spec.max_output_tokens == 4096
+        if model == "qwen":
+            body = registry.make_sampler(spec).request_body()
+            assert body["chat_template_kwargs"]["enable_thinking"] is False
+            assert body["presence_penalty"] == 0
+        return 0
+
+    monkeypatch.setattr(cli, "main", inspect)
+    assert suite.main(["generate", "--model", model, "--limit", "2", "--server", "s.json", "--job-name", "smoke"]) == 0
+
+
+def test_cross_format_alignment():
+    a = {"items": {"x": 1, "y": 1, "z": 1, "w": 0}, "reference_options": {"x": "A", "y": "C", "w": "B"}}
+    b = {"items": {"x": 0, "y": 0, "w": 1}, "reference_options": {"x": "A", "y": "B", "w": "B"}}
+    result = suite.jmmmu_formats(a, b)
+    assert result["aligned"] == 2 and result["standard_only_rate"] == 0.5
+    assert result["standard_only"] == ["x"] and result["vision_only"] == ["w"]
+    assert result["unpaired"] == ["z"] and result["unverified_or_different_answers"] == ["y"]
+
+
+def test_preparation_is_atomic(tiny, data_lock):
+    datalock.write({"datasets": {"chartqa_relaxed": {"missing": "pending"}}})
+    before = data_lock.read_bytes()
+    with pytest.raises(ValueError, match="unexpected count"):
+        suite.prepare({"chartqa_relaxed": 3})
+    assert data_lock.read_bytes() == before
+    suite.prepare({"chartqa_relaxed": 2})
+    assert datalock.entry("chartqa_relaxed")["n_tasks"] == 2
+
+
+def test_full_job_cycle(tiny, tmp_path, job_env, monkeypatch):
+    monkeypatch.setattr(compare, "_commit_time", lambda *a: 1)
+    names = suite.SUITES["all"]
+    entries = {}
+    for name in names:
+        ds = get_dataset(name)
+        entries[name] = {"revision": ds.revision, **datalock.digest(ds.load(), ds.file_fields)}
+    datalock.write({"datasets": entries})
+    for label, reply in (("base", "?"), ("new", "A")):
+        job_env["sampler"] = FakeSampler(reply)
+        assert job_env["run"]("-d", ",".join(names), "-k", "1", "--generate-only", name=label) == 0
+        job = job_env["store"](label).dir
+        n = len(job_env["sampler"].calls)
+        assert n == 20
+        for group in ("rules", "qa", "dense"):
+            assert suite.grade(job, group, None if group == "rules" else "sglang/judge") == 0
+        assert len(job_env["sampler"].calls) == n
+    paths = [job_env["store"](label).dir for label in ("base", "new")]
+    doc = suite.report(paths, names)
+    assert len(doc["paired"]) == 19 and doc["paired"]["cvqaja_direct"]["delta"] == 1
+    assert doc["jobs"][0]["jawildtext"] == 0
+    assert doc["jobs"][1]["jmmmu_formats"]["aligned"] == 1
+    report = doc["jobs"][0]["datasets"]["jawildtext_receipt"]
+    assert not report["full_dataset"] and "finish_reason" in report["receipts"][0]
+    assert json.loads(json.dumps(doc))["paired"]["jmmmu_verified"]["counts"]["candidate_only"] == 1
+    with pytest.raises(ValueError, match="missing"):
+        suite.report(paths, {"other": 1})

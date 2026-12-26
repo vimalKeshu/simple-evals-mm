@@ -17,6 +17,7 @@ another version are in its tag on GitHub (`https://github.com/llm-jp/simple-eval
   - [Concepts](concepts.md)
 - **Datasets**
   - [Overview](datasets/overview.md)
+  - [Japanese VLM suite](datasets/japanese-vlm.md)
   - [Setup](task_setup.md)
   - [Data locks and snapshots](datasets/data-locks.md)
   - [Protocol notes](datasets/protocol-notes.md)

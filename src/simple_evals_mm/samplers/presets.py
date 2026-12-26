@@ -384,6 +384,9 @@ def _alias(slug: str, open_weight: bool = False) -> bool:
 
 # Exact slugs only: a model released later never inherits settings silently (an unknown slug is an error).
 PRESETS: dict[str, dict] = {
+    # Local text-only judge for JaWildText. No automatic routing to a hosted service.
+    "vllm/openai/gpt-oss-20b": {"effort": "low", "efforts": ("low", "medium", "high"),
+                               "effort_field": "reasoning_effort", "sampling": {"temperature": 0.0}},
     # ---- OpenRouter: every registry model, pinned; the default max_tokens is the pinned endpoint's maximum
     **{f"openrouter/{m}": {"provider_pin": list(s["provider"]), "quant": list(s["quant"]) if s.get("quant") else None,
                            "sampling": dict(s.get("sampling") or {}), "efforts": s.get("efforts"), "effort": s.get("effort"),

@@ -98,6 +98,9 @@
    "n_tasks": 1250,
    "tasks_sha256": "8785ee5f0ffaccfc5a425ab66147059a226682b7f8a35aaa13e1bf34633f7155"
   },
+  "chartqa_relaxed": {
+   "missing": "Initial data download needed. Run sem datasets lock -d chartqa_relaxed and review the counts."
+  },
   "chartqapro": {
    "revision": "e27c2874825874d6767d2bbc538ed4f0dc2c64c2",
    "n_tasks": 1948,
@@ -125,7 +128,31 @@
     }
    ]
   },
+  "cvqaja_direct": {
+   "revision": "38819136cd33202a7531ad8e835e6982d334e047",
+   "n_tasks": 200,
+   "tasks_sha256": "c510f854ed3cb655d7a8a5b661bd10c0d797947a16355fe265818b1b33dd0c4a",
+   "sources": [
+    {
+     "url": "https://gitlab.llm-jp.nii.ac.jp/datasets/jammeval/-/raw/38819136cd33202a7531ad8e835e6982d334e047/data/JAMMEval/CVQA-JA-Refined/test-00000-of-00001.parquet",
+     "sha256": "221ef4b06d8f21309bf12a7bcd0447f74374fc2b094a0465c3d959eb21803b89",
+     "size": 62476765
+    }
+   ]
+  },
   "docvqa": {
+   "revision": null,
+   "n_tasks": 5349,
+   "tasks_sha256": "47f72832491b3c99fe92168a1ebf9e142afcc7fe58b14f56fd03afaa6d9ff82e",
+   "sources": [
+    {
+     "url": "https://datasets.cvc.uab.es/rrc/DocVQA/val.tar.gz",
+     "sha256": "7fee13983d563d5bd41a46e7a7ebb9b14c197488b2ba9c3d56df4a92a481481e",
+     "size": 864788480
+    }
+   ]
+  },
+  "docvqa_anls": {
    "revision": null,
    "n_tasks": 5349,
    "tasks_sha256": "47f72832491b3c99fe92168a1ebf9e142afcc7fe58b14f56fd03afaa6d9ff82e",
@@ -238,6 +265,11 @@
    "n_tasks": 2801,
    "tasks_sha256": "a2c80ed3fb0a1d9a6abfdd29f146b55d2a168d15933ee1c5a2d801fffa45d201"
   },
+  "infovqa_anls": {
+   "revision": "OpenGVLab/InternVL@851fb933056db175ce98036baec2dd6826cd2c26,lmms-lab/DocVQA@539088ef8a8ada01ac8e2e6d4e372586748a265e",
+   "n_tasks": 2801,
+   "tasks_sha256": "a2c80ed3fb0a1d9a6abfdd29f146b55d2a168d15933ee1c5a2d801fffa45d201"
+  },
   "jamcqa": {
    "revision": "cfb4b64d289acaf592237179f90dd23d3f2d5bdf",
    "n_tasks": 2464,
@@ -271,6 +303,17 @@
    "revision": "627ca7ea7c224ffe1accff8737991fc2240784fa",
    "n_tasks": 1025,
    "tasks_sha256": "c72b696873e5b3a156d25a461b72ef73cb108d9e7be4e51f2cec0cb30c9dc695"
+  },
+  "jawildtext_dense": {
+   "revision": "627ca7ea7c224ffe1accff8737991fc2240784fa",
+   "n_tasks": 1025,
+   "tasks_sha256": "c72b696873e5b3a156d25a461b72ef73cb108d9e7be4e51f2cec0cb30c9dc695"
+  },
+  "jawildtext_handwriting": {
+   "missing": "Initial data download needed. Run sem datasets lock -d jawildtext_handwriting and review the counts."
+  },
+  "jawildtext_receipt": {
+   "missing": "Initial data download needed. Run sem datasets lock -d jawildtext_receipt and review the counts."
   },
   "jdocqa": {
    "revision": "38819136cd33202a7531ad8e835e6982d334e047",
@@ -321,6 +364,12 @@
    "n_tasks": 1270,
    "tasks_sha256": "6c460340c071f136adc5d1ed559636156b5cba4d99e1ab8883fb8d3f678a1fc8"
   },
+  "jmmmu_pro_ja": {
+   "missing": "Initial data download needed. Run sem datasets lock -d jmmmu_pro_ja and review the counts."
+  },
+  "jmmmu_verified": {
+   "missing": "Initial data download needed. Run sem datasets lock -d jmmmu_verified and review the counts."
+  },
   "livecodebench": {
    "revision": "0fe84c3912ea0c4d4a78037083943e8f0c4dd505",
    "n_tasks": 1055,
@@ -362,6 +411,9 @@
    "revision": "00c93f4d93dd1b1cace5b48fc3c812eb72348350",
    "n_tasks": 1818,
    "tasks_sha256": "bb5fdd7d0b6a778949b0ea0df9f015b05af45468033ce092532d7516e5e2daf0"
+  },
+  "mechaja_v2_full": {
+   "missing": "Initial data download needed. Run sem datasets lock -d mechaja_v2_full and review the counts."
   },
   "mechaja_v2_mini": {
    "revision": "fe5a592956af29d496cd0b77ab7f638588ff63fa",
@@ -463,6 +515,11 @@
    "tasks_sha256": "f8782a878a8c4456b7d8978f50b2cc89df19f02655161a705afc58e190ce13e2"
   },
   "realworldqa": {
+   "revision": "17e7f75e092e47169732462ea3cdfebe911105dd",
+   "n_tasks": 765,
+   "tasks_sha256": "46e34d1a418fb56e7b22711c8c8e2cd6a296d274ff85ccfcb7057eb9656d4be1"
+  },
+  "realworldqa_rule": {
    "revision": "17e7f75e092e47169732462ea3cdfebe911105dd",
    "n_tasks": 765,
    "tasks_sha256": "46e34d1a418fb56e7b22711c8c8e2cd6a296d274ff85ccfcb7057eb9656d4be1"

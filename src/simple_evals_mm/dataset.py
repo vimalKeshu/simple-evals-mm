@@ -31,6 +31,17 @@ from simple_evals_mm.models import Message, Task, VerifierResult
 # name -> "module:Class" (lazy) or the class itself (tests register fakes)
 # Display names (official benchmark names) for reports such as `sem jobs parity`; the dataset key is the fallback.
 DATASET_LABELS: dict[str, str] = {
+    "cvqaja_direct": "CVQA-JA-Refined (direct)",
+    "jmmmu_verified": "JMMMU verified 2025-12",
+    "jmmmu_pro_ja": "JMMMU-Pro (JA)",
+    "mechaja_v2_full": "MECHA-ja v2 (full)",
+    "jawildtext_dense": "JaWildText Dense STVQA",
+    "jawildtext_receipt": "JaWildText Receipt KIE",
+    "jawildtext_handwriting": "JaWildText handwriting",
+    "docvqa_anls": "DocVQA (ANLS)",
+    "infovqa_anls": "InfoVQA (ANLS)",
+    "chartqa_relaxed": "ChartQA (full, relaxed)",
+    "realworldqa_rule": "RealWorldQA (rule)",
     "aa_lcr": "AA-LCR", "aa_omniscience": "AA-Omniscience", "ai2d": "AI2D", "aime26": "AIME 2026", "apex_2025": "Apex 2025",
     "arxivmath": "ArXivMath", "babyvision": "BabyVision", "blink": "BLINK",
     "brokenarxiv": "BrokenArXiv", "businessslidevqa": "BusinessSlideVQA", "ccocrjavqa": "CC-OCR-JA", "chartqa": "ChartQA", "chartqapro": "ChartQAPro",
@@ -135,6 +146,18 @@ DATASETS: dict[str, object] = {
     "muirbench": "simple_evals_mm.tasks.muirbench:MuirBench",
     "omnidocbench": "simple_evals_mm.tasks.omnidocbench:OmniDocBench",
     "mdpbench": "simple_evals_mm.tasks.mdpbench:MDPBench",
+    # Japanese VLM study: preserve upstream protocol names and their historical jobs.
+    "cvqaja_direct": "simple_evals_mm.tasks.japanese_choices:CVQAJaDirect",
+    "jmmmu_verified": "simple_evals_mm.tasks.jmmmu_verified:JMMMUVerified",
+    "jmmmu_pro_ja": "simple_evals_mm.tasks.jmmmu_verified:JMMMUProJA",
+    "mechaja_v2_full": "simple_evals_mm.tasks.japanese_choices:MECHAjaV2Full",
+    "jawildtext_dense": "simple_evals_mm.tasks.jawildtext_release:JaWildTextDense",
+    "jawildtext_receipt": "simple_evals_mm.tasks.jawildtext_release:JaWildTextReceipt",
+    "jawildtext_handwriting": "simple_evals_mm.tasks.jawildtext_release:JaWildTextHandwriting",
+    "docvqa_anls": "simple_evals_mm.tasks.document_rules:DocVQAAnls",
+    "infovqa_anls": "simple_evals_mm.tasks.document_rules:InfoVQAAnls",
+    "chartqa_relaxed": "simple_evals_mm.tasks.chartqa_relaxed:ChartQARelaxed",
+    "realworldqa_rule": "simple_evals_mm.tasks.document_rules:RealWorldQARule",
     # ---- end g3
 }
 

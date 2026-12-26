@@ -34,6 +34,10 @@ from simple_evals_mm.models import undeclared_files
 
 # dataset -> the HF repo its single-sha `revision` pins
 HF_REPOS = {
+    "jmmmu_verified": "JMMMU/JMMMU-Pro", "jmmmu_pro_ja": "JMMMU/JMMMU-Pro",
+    "mechaja_v2_full": "llm-jp/MECHA-ja", "realworldqa_rule": "xai-org/RealworldQA",
+    "jawildtext_dense": "llm-jp/jawildtext", "jawildtext_receipt": "llm-jp/jawildtext",
+    "jawildtext_handwriting": "llm-jp/jawildtext",
     "aa_lcr": "ArtificialAnalysis/AA-LCR",
     "babyvision": "UnipatAI/BabyVision", "blink": "BLINK-Benchmark/BLINK", "businessslidevqa": "llm-jp/BusinessSlideVQA",
     "chartqapro": "ahmed-masry/ChartQAPro", "charxiv": "princeton-nlp/CharXiv", "countbenchqa": "vikhyatk/CountBenchQA",
@@ -63,6 +67,10 @@ HF_REPOS = {
 # file of the repo. Kept here, not on the Dataset classes: a change to a dataset module counts as a change of the
 # dataset (provenance), and these paths change no task.
 UPSTREAM_PATHS = {
+    "jmmmu_verified": ("standard/test-*",), "jmmmu_pro_ja": ("vision/test-*",),
+    "mechaja_v2_full": ("v2/test-*",),
+    "jawildtext_dense": ("board_vqa/train-*",), "jawildtext_receipt": ("receipt_kie/train-*",),
+    "jawildtext_handwriting": ("handwriting_ocr/train-*",),
     "mechaja": ("data/*",),  # config `default`, split test: data/test-* (MECHA-ja.csv is not read)
     "mechaja_v2_mini": ("v2/testmini-*",),  # config `v2`, split testmini
     "mmmu_pro": ("standard (10 options)/*",),  # config `standard (10 options)`

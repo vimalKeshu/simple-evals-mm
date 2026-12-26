@@ -1,0 +1,298 @@
+"""Plan, prepare and compare the Japanese VLM study using the installed SEM checkout."""
+
+import argparse
+import json
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+from statistics import mean
+from tempfile import TemporaryDirectory
+
+import numpy as np
+
+from simple_evals_mm import cli, compare, datalock, dataset_admin
+from simple_evals_mm.dataset import get_dataset
+from simple_evals_mm.store import JobStore
+
+RULES = {
+    "cvqaja_direct": 200, "jmmmu_verified": 1320, "jmmmu_pro_ja": 1320, "mechaja_v2_full": 3990,
+    "jawildtext_receipt": 1151, "jawildtext_handwriting": 1065,
+    "docvqa_anls": 5349, "infovqa_anls": 2801, "chartqa_relaxed": 2500, "realworldqa_rule": 765,
+}
+QA = {
+    "ccocrjavqa": 145, "heronbench": 88, "jamultiimage": 53, "javlmbench": 49, "jdocqa": 861,
+    "jgraphqa": 196, "businessslidevqa": 216, "hakushobench": 2053,
+}
+DENSE = {"jawildtext_dense": 1025}
+SUITES = {"rules": RULES, "qa": QA, "dense": DENSE, "all": RULES | QA | DENSE}
+WILD = ("jawildtext_dense", "jawildtext_receipt", "jawildtext_handwriting")
+
+
+def prepare(suite: dict) -> None:
+    """Populate only missing pins. Never replace an existing baseline or publish a partial lock."""
+    pending = [name for name in suite if "missing" in (datalock.entry(name) or {"missing": True})]
+    if not pending:
+        print("All selected datasets already have lock entries.")
+        return
+    path = datalock.LOCK_PATH
+    original = path.read_bytes()
+    with TemporaryDirectory() as temp:
+        try:
+            datalock.LOCK_PATH = Path(temp) / path.name
+            datalock.LOCK_PATH.write_bytes(original)
+            datalock.reset()
+            rows, status = dataset_admin.lock(pending, shared=False)
+            lock = datalock.read()
+            errors = [r for r in rows if r["status"] in ("error", "missing")]
+            if status or errors:
+                raise ValueError(f"preparation incomplete, original lock unchanged: {errors}")
+            for name in pending:
+                entry = lock["datasets"][name]
+                if entry["n_tasks"] != suite[name] or entry["revision"] != get_dataset(name).revision:
+                    raise ValueError(f"{name}: unexpected count or revision, inspect data before locking")
+        finally:
+            datalock.LOCK_PATH = path
+            datalock.reset()
+    if path.read_bytes() != original:
+        raise ValueError("lock changed during download, refusing to overwrite")
+    datalock.write(lock)
+    print(f"Review and commit {path} before running the benchmark.")
+
+
+def generate(args) -> int:
+    """One SEM job stores all selected datasets. Grade with separate, explicit judge settings."""
+    model = args.model
+    options = []
+    if model == "qwen":
+        model = "vllm/Qwen/Qwen3.5-2B"
+    elif model == "sarashina":
+        model = "hf/sbintuitions/sarashina2.2-vision-3b"
+    if model == "vllm/Qwen/Qwen3.5-2B" or args.qwen_checkpoint:
+        options = ["--preset", "qwen3.5", "--effort", "none", "--model-arg", "presence_penalty=0"]
+    if args.limit is not None:
+        options.extend(["-l", str(args.limit)])
+    if args.dry_run:
+        options.append("--dry-run")
+    return cli.main(["run", "-m", model, "--server", args.server, "--job-name", args.job_name,
+                     "-d", ",".join(SUITES[args.suite]), "-k", str(args.attempts),
+                     "--temperature", "0", "--max-output-tokens", str(args.max_tokens),
+                     "--generate-only", *options])
+
+
+def grade(job: str, group: str, judge: str | None) -> int:
+    if (group == "rules") != (judge is None):
+        raise ValueError("use --judge only for qa and dense, where it is required")
+    missing = set(SUITES[group]) - set(JobStore.from_path(job).datasets())
+    if missing:
+        raise ValueError(f"{job} lacks datasets {sorted(missing)}")
+    return cli.main(["job", "regrade", job, "-d", ",".join(SUITES[group]),
+                     *(["--judge-model", judge] if judge else [])])
+
+
+def read_dataset(store: JobStore, name: str) -> dict:
+    """Freeze the current verification, match by task ID, and refuse incomplete comparisons."""
+    vid, grades = store.read_verification(name)
+    entry = store.data_entry(name)
+    attempts = store.read_config()["n_attempts"][name]
+    if not vid or set(grades) != set(range(1, attempts + 1)) or entry["data_lock"] != "ok":
+        raise ValueError(f"{store.dir}/{name}: unverified, incomplete or unlocked job")
+    scores, categories = defaultdict(list), defaultdict(list)
+    causes, images, references = Counter(), {}, {}
+    fields = defaultdict(list)
+    summaries = []
+    ids = None
+    for k in sorted(grades):
+        ts = store.read_trials(name, k)
+        trials = {t.task_name: t for t in ts}
+        results = {r.task_id: r for r in grades[k]}
+        if (len(ts) != entry["n_tasks"] or len(trials) != len(ts) or len(results) != len(grades[k])
+                or trials.keys() != results.keys() or (ids is not None and ids != set(trials))):
+            raise ValueError(f"{name} attempt {k}: missing or duplicate IDs")
+        ids = set(trials)
+        for key, r in results.items():
+            if r.reward is None:
+                raise ValueError(f"{name}/{key} attempt {k}: excluded failure {r.cause}, resume or regrade first")
+            scores[key].append(r.reward)
+            if r.category:
+                categories[r.category].append(r.reward)
+            if r.cause:
+                causes[r.cause] += 1
+            traj = trials[key].trajectory
+            if traj and key not in images:
+                images[key] = tuple(p.source.path for step in traj.steps if step.source == "user"
+                                    and isinstance(step.message, list) for p in step.message if p.source)
+            details = r.details or {}
+            if "reference_option" in details:
+                ref = details["reference_option"]
+                if references.setdefault(key, ref) != ref:
+                    raise ValueError(f"{name}/{key}: reference changed between attempts")
+            for field, ok in details.get("field_correct", {}).items():
+                fields[field].append(int(ok))
+            if name == "jawildtext_receipt":
+                for field in ("json_valid", "schema_valid", "possible_total_tax_swap"):
+                    fields[field].append(int(details.get(field, False)))
+                steps = traj.agent_steps if traj else []
+                finish = (steps[-1].extra or {}).get("finish_reason") if steps else None
+                summaries.append({"id": key, "attempt": k, "score": r.reward, "details": details,
+                                  "finish_reason": finish, "cause": r.cause})
+    per_item = {key: mean(values) for key, values in scores.items()}
+    if not per_item:
+        raise ValueError(f"{name}: empty evaluation")
+    return {"verification": vid, "revision": entry.get("revision"), "tasks_sha256": entry["tasks_sha256"],
+            "score": mean(per_item.values()), "n": len(per_item), "attempts": attempts, "reference_options": references,
+            "causes": dict(causes), "items": per_item, "images": images, "categories": {k: mean(v) for k, v in categories.items()},
+            "fields": {k: {"rate": mean(v), "n": len(v)} for k, v in fields.items()}, "receipts": summaries}
+
+
+def paired(a: dict, b: dict) -> dict:
+    if a["items"].keys() != b["items"].keys() or a["attempts"] != b["attempts"]:
+        raise ValueError("different question IDs or attempt counts")
+    changes = []
+    groups = defaultdict(list)
+    counts = Counter()
+    binary = all(v in (0, 1) for run in (a, b) for v in run["items"].values())
+    for key in sorted(a["items"]):
+        x, y = a["items"][key], b["items"][key]
+        delta = y - x
+        groups[a["images"].get(key) or (key,)].append(delta)
+        kind = "gain" if delta > 0 else "regression" if delta < 0 else "tie"
+        counts[kind] += 1
+        if binary:
+            counts[("both_wrong", "candidate_only", "baseline_only", "both_right")[int(2*x + y)]] += 1
+        if delta:
+            changes.append({"id": key, "baseline": x, "candidate": y, "delta": delta})
+    # Resample identical image groups together, keeping question weighting within the sample.
+    rng = np.random.default_rng(0)
+    totals = np.array([sum(g) for g in groups.values()])
+    sizes = np.array([len(g) for g in groups.values()])
+    draws = []
+    for _ in range(1000):
+        take = rng.integers(len(groups), size=len(groups))
+        draws.append(totals[take].sum() / sizes[take].sum())
+    return {"delta": b["score"] - a["score"], "ci95": np.percentile(draws, [2.5, 97.5]).tolist(),
+            "counts": dict(counts), "changes": sorted(changes, key=lambda c: c["delta"])}
+
+
+def jmmmu_formats(standard: dict, vision: dict) -> dict:
+    """Match original IDs and answer keys, excluding unaligned pairs from the denominator."""
+    a, b = standard["items"], vision["items"]
+    ar, br = standard["reference_options"], vision["reference_options"]
+    shared = a.keys() & b.keys()
+    aligned = sorted(k for k in shared if ar.get(k) and ar[k] == br.get(k))
+    # Count outcomes that hold on every attempt, leaving mixed outcomes separate.
+    lost = [k for k in aligned if a[k] == 1 and b[k] == 0]
+    return {"aligned": len(aligned), "unpaired": sorted(a.keys() ^ b.keys()),
+            "unverified_or_different_answers": sorted(shared.difference(aligned)),
+            "standard_only": lost, "standard_only_rate": len(lost) / len(aligned) if aligned else None,
+            "vision_only": [k for k in aligned if b[k] == 1 and a[k] == 0],
+            "vision_minus_standard": mean(b[k] - a[k] for k in aligned) if aligned else None}
+
+
+def generation_settings(st: JobStore) -> dict:
+    cfg = st.read_config()
+    lock = st.read_lock()
+    sampler = (lock.get("sampler") or {}).get("config") or {}
+    settings = {k: (v or {}).get("value") for k, v in (sampler.get("settings") or {}).items()}
+    keys = ("max_output_tokens", "temperature", "top_p", "top_k", "effort")
+    return {"settings": {k: settings.get(k, cfg.get(k)) for k in keys},
+            "server_digest": (lock.get("server") or {}).get("digest")}
+
+
+def report(paths: list[str], suite: dict) -> dict:
+    stores = [JobStore.from_path(p) for p in paths]
+    for st in stores:
+        if not st.exists():
+            raise ValueError(f"{st.dir}: missing job")
+        if missing := set(suite) - set(st.datasets()):
+            raise ValueError(f"{st.dir}: missing datasets {sorted(missing)}")
+        problems = st.check()
+        if problems:
+            raise ValueError(str(problems))
+    if len(stores) == 2:
+        check = compare.compare(paths, datasets=list(suite))
+        for name, result in check["datasets"].items():
+            if result["status"] != "ok":
+                raise ValueError(f"{name}: {result['notes']}")
+    jobs, deltas = [], {}
+    for st in stores:
+        results = {name: read_dataset(st, name) for name in suite}
+        for name, result in results.items():
+            result["expected"] = suite[name]
+            result["full_dataset"] = result["n"] == suite[name]
+        job = {"path": st.dir, "model": st.read_config()["model"], "datasets": results, **generation_settings(st)}
+        if "jmmmu_verified" in results and "jmmmu_pro_ja" in results:
+            job["jmmmu_formats"] = jmmmu_formats(results["jmmmu_verified"], results["jmmmu_pro_ja"])
+        if all(name in results for name in WILD):
+            job["jawildtext"] = mean(results[name]["score"] for name in WILD)
+        jobs.append(job)
+    if len(stores) == 2:
+        for key in ("temperature", "max_output_tokens"):
+            if jobs[0]["settings"][key] != jobs[1]["settings"][key]:
+                raise ValueError(f"incompatible generation settings: {key}")
+        for name in suite:
+            a, b = (j["datasets"][name] for j in jobs)
+            if a["revision"] != b["revision"]:
+                raise ValueError(f"{name}: dataset revisions differ")
+            for k in range(1, a["attempts"] + 1):
+                if compare.prompt_fingerprints(stores[0], name, k)[0] != compare.prompt_fingerprints(stores[1], name, k)[0]:
+                    raise ValueError(f"{name}: prompts differ on attempt {k}")
+            deltas[name] = paired(a, b)
+    return {"jobs": jobs, "paired": deltas}
+
+
+def positive(value):
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError("must be positive")
+    return n
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for command in ("plan", "prepare", "generate", "grade", "report"):
+        p = sub.add_parser(command)
+        if command == "grade":
+            p.add_argument("job")
+            p.add_argument("--suite", choices=["rules", "qa", "dense"], required=True)
+            p.add_argument("--judge", help="SEM judge slug for qa or dense")
+        else:
+            p.add_argument("--suite", choices=SUITES, default="all")
+        if command == "generate":
+            p.add_argument("--model", required=True, help="qwen, sarashina or a SEM slug")
+            p.add_argument("--qwen-checkpoint", action="store_true", help="apply Qwen3.5 non-thinking settings to a custom slug")
+            p.add_argument("--server", required=True, help="path to the SEM server manifest")
+            p.add_argument("--job-name", required=True)
+            p.add_argument("--limit", type=positive)
+            p.add_argument("--attempts", type=positive, default=1)
+            p.add_argument("--max-tokens", type=positive, default=4096)
+            p.add_argument("--dry-run", action="store_true")
+        if command == "report":
+            p.add_argument("baseline")
+            p.add_argument("candidate", nargs="?")
+            p.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args(argv)
+    suite = SUITES[args.suite]
+    if args.command == "plan":
+        for name, count in suite.items():
+            entry = datalock.entry(name) or {}
+            state = "ready" if entry.get("n_tasks") == count and entry.get("tasks_sha256") else "prepare"
+            print(f"{name:28s} {count:5}  {'judge' if get_dataset(name).needs_judge else 'rule ':5}  {state}")
+        print(f"{len(suite)} datasets, {sum(suite.values())} questions per pass")
+    elif args.command == "prepare":
+        prepare(suite)
+    elif args.command == "generate":
+        return generate(args)
+    elif args.command == "grade":
+        return grade(args.job, args.suite, args.judge)
+    else:
+        doc = report([args.baseline] + ([args.candidate] if args.candidate else []), suite)
+        args.output.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except ValueError as exc:
+        sys.exit(str(exc))

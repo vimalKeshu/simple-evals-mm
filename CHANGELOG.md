@@ -7,6 +7,9 @@ version does not decide whether two results are comparable: `sem jobs compare` d
 
 ## Unreleased
 
+- Added the [Japanese VLM suite](docs/datasets/japanese-vlm.md), 11 additional dataset protocols,
+  a local GPT-OSS-20B judge preset and paired reporting. Existing benchmark IDs retain their original behavior.
+
 - Explore: HakushoBench's question pages showed another question's text and image. The row map was built at our
   pinned revision when the viewer's revision could not be read, and the viewer serves a newer revision with another
   row order. Now an id-column dataset's row map is built only at the revision the viewer serves (else the dataset falls

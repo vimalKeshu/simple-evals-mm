@@ -1,5 +1,7 @@
 # Protocol notes
 
+The [Japanese VLM suite](japanese-vlm.md) adds separate IDs for direct MCQ, document metrics and JaWildText.
+
 Where a dataset's evaluation follows or departs from the official one, and the known issues kept deliberately. Each
 dataset's module (`src/simple_evals_mm/tasks/<name>.py`) documents its protocol in full.
 
