@@ -4,7 +4,7 @@ import re
 import unicodedata
 
 from simple_evals_mm import sources, verifiers
-from simple_evals_mm.dataset import Dataset, check_unique
+from simple_evals_mm.dataset import Dataset, check_unique, dedupe_ids
 from simple_evals_mm.models import Image, Task, user
 from simple_evals_mm.tasks.document_metrics import edit_distance
 from simple_evals_mm.tasks.jawildtext import JaWildText
@@ -73,7 +73,8 @@ class _Transcription(Dataset):
             tasks.append(Task(id=str(ex["image_id"]), answer=answer, category=ex.get("tool") or None,
                               data={"image": sources.image_file(ex["image"], self.name), "split": "train",
                                     "config": self.hf_config}))
-        return check_unique(tasks)
+        # Both splits reuse some image IDs. Keep each annotation in pinned source order.
+        return check_unique(dedupe_ids(tasks))
 
     def prompt(self, task: Task):
         return [user(Image(task.data["image"]), self.instruction)]

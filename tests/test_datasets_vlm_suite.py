@@ -112,6 +112,33 @@ def test_loader_to_grade(name, tiny, tmp_path):
         golden.check("datasets_rules", name, snap)
 
 
+@pytest.mark.parametrize(("name", "image_id"), [("jawildtext_receipt", 3057), ("jawildtext_handwriting", 86)])
+def test_jawildtext_repeated_image_ids(tiny, monkeypatch, tmp_path, name, image_id):
+    ds = get_dataset(name)
+    row, = sources.hf_dataset("llm-jp/jawildtext", ds.revision, split="train", config=ds.hf_config)
+    first = {**row, "image_id": image_id}
+    other = {**row, "image_id": 1234}
+    second = {**first, "image": {"bytes": png_bytes("blue"), "path": None}}
+    if name == "jawildtext_receipt":
+        second["fields"] = {**row["fields"], "store_name": {"value": "別の店", "polygon_ids": ["x"]}}
+    else:
+        second["polygons"] = [{"text": "別の手書き"}]
+    rows = [first, other, second, first]
+    monkeypatch.setattr(sources, "hf_dataset", lambda *args, **kwargs: rows)
+
+    tasks = ds.load()
+    assert [t.id for t in tasks] == [str(image_id), "1234", f"{image_id}-2", f"{image_id}-3"]
+    assert [t.answer for t in tasks] == [ds.target(row) for row in rows]
+    assert tasks[0].data["image"] != tasks[2].data["image"]
+    assert tasks[0].data["image"] == tasks[3].data["image"]
+    report = tmp_path / "readiness.json"
+    counts = {name: len(rows)}
+    datalock.write({"datasets": {name: {"missing": "initial preparation"}}})
+    assert suite.prepare(counts, output=report)["new_locks"] == [name]
+    assert datalock.entry(name)["n_tasks"] == len(rows)
+    assert suite.prepare(counts, verify=True, output=report)["ready"]
+
+
 def test_aliases_preserve_task_hashes(tiny):
     for name, origin in (("cvqaja_direct", "cvqaja"), ("docvqa_anls", "docvqa"), ("infovqa_anls", "infovqa"),
                          ("realworldqa_rule", "realworldqa"), ("jawildtext_dense", "jawildtext")):

@@ -110,6 +110,15 @@ to each command, including `generate`, `grade` and `report`. It requires mirror
 access and changes the suite total to 25,147. No automatic fallback occurs.
 Scores from these two question sets must be reported separately.
 
+## Repeated JaWildText image IDs
+
+The receipt and handwriting splits each reuse some `image_id` values. SEM keeps
+every row. The first occurrence keeps the source ID and later occurrences get
+`-2`, `-3` and so on in the pinned split order. A rename warning is expected.
+Preparation still checks for 1,151 receipt tasks and 1,065 handwriting tasks
+with unique task IDs. After an earlier failure, rerun `prepare` using the same
+data directory and Hugging Face cache.
+
 ## Generate
 
 Start a [local server](../models/local-models.md) and use its manifest.
