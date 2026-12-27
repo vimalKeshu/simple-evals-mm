@@ -35,16 +35,17 @@ Scores side by side, and per dataset whether the results are comparable across t
 sem jobs compare jobs/A jobs/B
 ```
 
-Share a job on Hugging Face (texts obfuscated, no images):
+Share a job in a Hugging Face dataset folder (texts obfuscated, no images).
+Omit `--prefix` on both commands to use the repository root.
 
 ```bash
-sem job publish jobs/NAME --repo ORG/NAME
+sem job publish jobs/NAME --repo ORG/NAME --prefix evaluations/model/run
 ```
 
 Restore it under jobs/ (sha256-checked):
 
 ```bash
-sem job download ORG/NAME
+sem job download ORG/NAME --prefix evaluations/model/run
 ```
 
 Task problems: empty / duplicate tasks, option errors, answer in the prompt:

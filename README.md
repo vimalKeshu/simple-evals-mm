@@ -12,7 +12,7 @@ An evaluation framework for LLMs and VLMs on English and Japanese benchmarks, de
 - **50+ text and vision benchmarks, English and Japanese**: MMMU-Pro, GPQA Diamond, AIME 2026, LiveCodeBench v6, HakushoBench, JamC-QA, JFinBench, ... ([Datasets](docs/datasets/overview.md)).
 - **Reproducible and comparable**: a job pins the code, data, settings and exact endpoint, resumes only when none of them changed, and `sem jobs compare` tells whether two results can be put side by side ([Concepts](docs/concepts.md)).
 - **Checked against model cards**: models run at their cards' recommended settings, and `sem job parity` compares our scores with the reported ones ([Parity](docs/parity.md)).
-- **Results you can inspect and share**: every trial is kept as a Harbor ATIF trajectory; `sem job publish` shares a job, and `sem site build` makes a leaderboard from your jobs ([Sharing](docs/results/sharing.md)).
+- **Results you can inspect and share**. Every trial is kept as a Harbor ATIF trajectory. Use `sem job publish` with an optional `--prefix` to share jobs in one dataset, or `sem site build` to make a leaderboard ([Sharing](docs/results/sharing.md)).
 
 ## Installation
 

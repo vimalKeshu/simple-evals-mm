@@ -6,7 +6,8 @@
             [--generate-only] [--base-url U] [--api-key-name VAR] [--api-format F] [-o JOBS_DIR] [--allow-dirty]
             [--server MANIFEST] [--from JOB [--reuse-unchanged]] [--allow-data-mismatch] [--print-config] [--dry-run [--json] [--estimate-from DIR]]
                                                                               (-d name@ref: another dataset revision)
-    sem job publish JOB --repo ORG/NAME [--public] [--include-gated] | download ORG/NAME [-o JOBS_DIR] [--revision R]
+    sem job publish JOB --repo ORG/NAME [--prefix PATH] [--public] [--include-gated]
+    sem job download ORG/NAME [--prefix PATH] [-o JOBS_DIR] [--revision R]
     sem job show JOB [--json] | check JOB | regrade JOB [-d ...] [--judge-model M] | resume -p JOB [-f CAUSE ...]
             [--server MANIFEST] [--dry-run [--json]] | parity JOB [--references FILE] [--json] [--strict]
     sem jobs watch [JOB ...] [-o JOBS_DIR] [--once | --json] [--interval S] [--all]
@@ -503,15 +504,20 @@ def cmd_job(args) -> int:
 
         if not args.job:
             raise SystemExit("give the Hugging Face dataset repo (ORG/NAME)")
-        job = publish.download(args.job, args.jobs_dir or store_mod.DEFAULT_JOBS_DIR, revision=args.revision)
+        job = publish.download(args.job, args.jobs_dir or store_mod.DEFAULT_JOBS_DIR, revision=args.revision, prefix=args.prefix)
         print(f"{job}: restored (sha256-checked; images not included). Next: sem job show {job}")
         return 0
     st = _job_store(args)
     if args.job_cmd == "publish":
         from simple_evals_mm import publish
 
-        rep = publish.publish(st, args.repo, private=not args.public, include_gated=args.include_gated)
-        print(f"https://huggingface.co/datasets/{rep['repo']} ({'public' if args.public else 'private'}): "
+        from urllib.parse import quote
+
+        rep = publish.publish(st, args.repo, private=not args.public, include_gated=args.include_gated, prefix=args.prefix)
+        url = f"https://huggingface.co/datasets/{rep['repo']}"
+        if rep["prefix"]:
+            url += f"/tree/{rep['revision'] or 'main'}/{quote(rep['prefix'])}"
+        print(f"{url} ({'private' if rep['private'] else 'public'}): "
               f"{rep['n_files']} file(s), revision {rep['revision']}")
         for d, why in rep["left_out"].items():
             print(f"  left out {d}: {why} (--include-gated to publish it)")
@@ -919,9 +925,11 @@ def make_parser() -> argparse.ArgumentParser:
             p.add_argument("--allow-dirty", action="store_true", help="verify from a dirty tree (recorded, dirty.diff kept)")
             p.add_argument("--allow-task-change", action="store_true",
                            help="verify datasets whose tasks changed since generation (the changed ids are recorded)")
+        if name in ("publish", "download"):
+            p.add_argument("--prefix", help="relative folder in the Hugging Face dataset (default: repository root)")
         if name == "publish":
             p.add_argument("--repo", required=True, help="Hugging Face dataset repo ORG/NAME (created if missing)")
-            p.add_argument("--public", action="store_true", help="a public repo (default private)")
+            p.add_argument("--public", action="store_true", help="allow public uploads and create a public repo if missing")
             p.add_argument("--include-gated", action="store_true", help="also gated / unpublished datasets")
         if name == "download":
             p.add_argument("-o", "--jobs-dir", help=f"where to restore it (default {store_mod.DEFAULT_JOBS_DIR})")

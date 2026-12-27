@@ -4,21 +4,50 @@
 
 ## Share a job
 
-A private Hugging Face dataset repo (--public):
+Publish one job at the root of a dedicated Hugging Face dataset. SEM creates a private
+dataset if needed. It checks the visibility of an existing dataset before uploading.
+Use `--public` only when the results may be public. This option permits a public upload
+and creates a public dataset if missing. It leaves existing visibility unchanged.
 
 ```bash
 sem job publish jobs/NAME --repo ORG/NAME
 ```
 
-The other side: restored under jobs/, sha256-checked:
+Restore the job under `jobs/` and verify the file hashes.
 
 ```bash
 sem job download ORG/NAME
 ```
 
-The published job is the complete record (config, lock, trials, verifications) with the question texts obfuscated
-and no images, so the benchmark data does not leak through it; gated datasets (GPQA, HLE, ...) are left out unless
-`--include-gated`. With a checkout of the same version, `sem job show` recomputes the same scores from it.
+### Store several jobs in one dataset
+
+Choose a different relative `--prefix` for each job. The manifest, card, config,
+lock, trials and completed verifications go under that folder. Publishing again
+to the same folder updates files of the same name. Other folders are left alone.
+Use a separate folder for profiler logs.
+
+```bash
+sem job publish jobs/NAME --repo ORG/NAME --prefix evaluations/model/run
+```
+
+Save the revision printed by the upload. Use the same prefix to download just that
+folder. You can verify a backup alongside the original with a fresh destination.
+Pass `--revision COMMIT` to restore a particular version.
+
+```bash
+sem job download ORG/NAME --prefix evaluations/model/run -o restored
+```
+
+Check the restored job using the original job name.
+
+```bash
+sem job check restored/NAME
+```
+
+The published job omits images and obfuscates trial and verifier text. Anyone with
+access can recover that text. Gated datasets (GPQA, HLE, ...) are left out unless
+you pass `--include-gated`. With a checkout of the same version, `sem job show`
+recomputes the same scores from the restored job.
 
 ### Published answers and benchmark contamination
 

@@ -7,6 +7,9 @@ version does not decide whether two results are comparable: `sem jobs compare` d
 
 ## Unreleased
 
+- `sem job publish` and `sem job download` accept `--prefix` to keep several jobs
+  in one Hugging Face dataset. Publishing to a public dataset requires `--public`.
+
 - The VLM suite accepts `--n-concurrent` and `--image-workers` for overlapping image
   preparation and generation. The profiler compares throughput on matching jobs and
   reports changes in answers, request failures and length stops.
