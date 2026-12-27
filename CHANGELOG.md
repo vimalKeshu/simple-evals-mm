@@ -7,6 +7,10 @@ version does not decide whether two results are comparable: `sem jobs compare` d
 
 ## Unreleased
 
+- `jawildtext_receipt` accepts a single Markdown block containing a JSON
+  object. Regrade saved trials to compare document F1 with the original
+  raw JSON score. The VLM suite reports both scores and format counts.
+
 - `sem job publish` and `sem job download` accept `--prefix` to keep several jobs
   in one Hugging Face dataset. Publishing to a public dataset requires `--public`.
 

@@ -1047,6 +1047,7 @@
     {
      "expected_items": 2,
      "extra": 0,
+     "fenced_json": false,
      "field_correct": {"store_name": true, "tax_amount": true, "total_amount": true},
      "json_valid": true,
      "matched": 7,
@@ -1062,6 +1063,7 @@
     {
      "expected_items": 2,
      "extra": 0,
+     "fenced_json": false,
      "field_correct": {"store_name": false, "tax_amount": false, "total_amount": false},
      "json_valid": false,
      "matched": 0,

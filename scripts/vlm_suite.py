@@ -79,11 +79,33 @@ def grade(job: str, group: str, judge: str | None, slides: str = "stockmark", *,
     if (group == "rules" and any(v is not None for v in options.values())) or (group != "rules" and not judge):
         raise ValueError("use --judge only for qa and dense, where it is required")
     suite = selection(group, slides, datasets)
-    missing = set(suite) - set(JobStore.from_path(job).datasets())
+    store = JobStore.from_path(job)
+    missing = set(suite) - set(store.datasets())
     if missing:
         raise ValueError(f"{job} lacks datasets {sorted(missing)}")
-    return cli.main(["job", "regrade", job, "-d", ",".join(suite),
-                     *(f"{k}={v}" for k, v in options.items() if v is not None)])
+    status = cli.main(["job", "regrade", job, "-d", ",".join(suite),
+                       *(f"{k}={v}" for k, v in options.items() if v is not None)])
+    if status == 0 and "jawildtext_receipt" in suite:
+        _, grades = store.read_verification("jawildtext_receipt")
+        summary = receipt_summary(grades)
+        if summary:
+            print("jawildtext_receipt  "
+                  "scored={scored}  raw_json={raw_json}  fenced_objects={fenced_objects}  "
+                  "schema_valid={schema_valid}  strict_f1={strict_f1:.4f}  f1={f1:.4f}".format(**summary))
+    return status
+
+
+def receipt_summary(grades: dict) -> dict:
+    """Keep the raw-only baseline on the same denominator, including policy zeros."""
+    rows = [r for attempt in grades.values() for r in attempt if r.reward is not None]
+    if not rows:
+        return {}
+    details = [r.details or {} for r in rows]
+    return {"scored": len(rows), "raw_json": sum(bool(d.get("json_valid")) for d in details),
+            "fenced_objects": sum(bool(d.get("fenced_json")) for d in details),
+            "schema_valid": sum(bool(d.get("schema_valid")) for d in details),
+            "strict_f1": mean(r.reward if d.get("json_valid") else 0.0 for r, d in zip(rows, details)),
+            "f1": mean(r.reward for r in rows)}
 
 
 def read_dataset(store: JobStore, name: str) -> dict:
@@ -126,7 +148,7 @@ def read_dataset(store: JobStore, name: str) -> dict:
             for field, ok in details.get("field_correct", {}).items():
                 fields[field].append(int(ok))
             if name == "jawildtext_receipt":
-                for field in ("json_valid", "schema_valid", "possible_total_tax_swap"):
+                for field in ("json_valid", "fenced_json", "schema_valid", "possible_total_tax_swap"):
                     fields[field].append(int(details.get(field, False)))
                 steps = traj.agent_steps if traj else []
                 finish = (steps[-1].extra or {}).get("finish_reason") if steps else None
@@ -135,7 +157,8 @@ def read_dataset(store: JobStore, name: str) -> dict:
     per_item = {key: mean(values) for key, values in scores.items()}
     if not per_item:
         raise ValueError(f"{name}: empty evaluation")
-    return {"verification": vid, "revision": entry.get("revision"), "tasks_sha256": entry["tasks_sha256"],
+    return {**({"receipt_summary": receipt_summary(grades)} if name == "jawildtext_receipt" else {}),
+            "verification": vid, "revision": entry.get("revision"), "tasks_sha256": entry["tasks_sha256"],
             "score": mean(per_item.values()), "n": len(per_item), "attempts": attempts, "reference_options": references,
             "causes": dict(causes), "items": per_item, "images": images, "categories": {k: mean(v) for k, v in categories.items()},
             "fields": {k: {"rate": mean(v), "n": len(v)} for k, v in fields.items()}, "receipts": summaries}

@@ -4,13 +4,14 @@ import itertools
 import json
 import threading
 import zipfile
+from pathlib import Path
 
 import pytest
 
 from scripts import vlm_suite as suite
 from simple_evals_mm import cli, compare, datalock, runner, sources
 from simple_evals_mm.dataset import get_dataset
-from simple_evals_mm.models import Task
+from simple_evals_mm.models import Response, Task
 from simple_evals_mm.samplers import registry
 from simple_evals_mm.tasks import businessslidevqa_stockmark, vqa_data
 from simple_evals_mm.tasks.document_metrics import edit_distance, score_anls, score_chart
@@ -197,6 +198,61 @@ def test_receipt_scoring():
     details = score_receipt(task, json.dumps(pred))[2]
     assert details["possible_total_tax_swap"] and not details["field_correct"]["tax_amount"]
     assert "time" not in details["field_correct"]
+
+
+@pytest.mark.parametrize("tag", ["json", "JSON", ""])
+def test_receipt_fences(tag):
+    task = Task("bill", answer=RECEIPT)
+    body = json.dumps(RECEIPT, ensure_ascii=False, indent=2)
+    raw_score, _, raw = score_receipt(task, body)
+    assert raw["json_valid"] and not raw["fenced_json"]
+    score, extracted, details = score_receipt(task, f"  ```{tag}\r\n{body}\r\n```\n")
+    assert score == raw_score == 1 and extracted == body
+    assert details == {**raw, "json_valid": False, "fenced_json": True}
+    # JSON numbers can match string references even though the prompt asks for strings.
+    numeric = RECEIPT | {"line_items": [{"item_name": "茶", "item_price": 540}] * 2}
+    score, _, details = score_receipt(task, f"```{tag}\n{json.dumps(numeric)}\n```")
+    assert score == 1 and details["fenced_json"] and not details["schema_valid"]
+
+
+def test_receipt_rejects_ambiguous_or_invalid_fences():
+    task = Task("bill", answer=RECEIPT)
+    body = json.dumps(RECEIPT)
+    block = f"```json\n{body}\n```"
+    invalid = ["[]", "null", body[:-1], body + body, '{"store_name":"x","store_name":"東京屋"}',
+               '{"store_name":"東京屋","other":NaN}', '{"store_name":"東京屋","other":Infinity}']
+    for response in [block[:-3], "Here\n" + block, block + "\nDone", block + "\n" + block,
+                     block.replace("json", "python"), *(f"```json\n{x}\n```" for x in invalid)]:
+        score, extracted, details = score_receipt(task, response)
+        assert score == 0 and extracted is None
+        assert not details["fenced_json"] and not details["json_valid"] and not details["schema_valid"]
+
+
+def test_receipt_regrade(tiny, job_env, capsys):
+    name = "jawildtext_receipt"
+    ds = get_dataset(name)
+    datalock.write({"datasets": {name: {"revision": ds.revision, **datalock.digest(ds.load(), ds.file_fields)}}})
+    body = json.dumps(RECEIPT)
+    block = f"```json\n{body}\n```"
+    replies = iter([body, block, Response(text=block, finish_reason="length")])
+    sampler = job_env["sampler"] = FakeSampler(lambda _: next(replies))
+    assert job_env["run"]("-d", name, "-k", "3", "--generate-only") == 0
+    st = job_env["store"]()
+    trials = [Path(st.trials_path(name, k)) for k in (1, 2, 3)]
+    before = [p.read_bytes() for p in trials]
+    args = ["grade", st.dir, "--suite", "rules", "-d", name]
+    assert suite.main(args) == 0
+    old, grades = st.read_verification(name)
+    assert grades[2][0].extracted == body
+    assert grades[3][0].cause == "budget_exhausted" and grades[3][0].reward == 0
+    assert suite.main(args) == 0
+    assert "strict_f1=0.3333  f1=0.6667" in capsys.readouterr().out
+    report = suite.read_dataset(st, name)
+    assert report["receipt_summary"] == {"scored": 3, "raw_json": 1, "fenced_objects": 1, "schema_valid": 2,
+                                         "strict_f1": 1 / 3, "f1": 2 / 3}
+    assert report["verification"] != old and st.read_verification(name, old)[1] == grades
+    assert [p.read_bytes() for p in trials] == before and len(sampler.calls) == 3
+    assert not st.check()
 
 
 def test_model_configurations():

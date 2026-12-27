@@ -9,6 +9,8 @@ from simple_evals_mm.models import Task
 
 HEADERS = ("store_name", "store_address", "receipt_id", "date", "time", "total_amount", "tax_amount")
 ITEM_KEYS = ("item_name", "item_price", "item_quantity")
+# Only unwrap a single standalone code block. Never search for a plausible answer inside prose.
+_FENCE = re.compile(r"```[ \t]*(?:json[ \t]*)?\r?\n(.*)\n[ \t]*```", re.IGNORECASE | re.DOTALL)
 
 
 def reference(fields: dict) -> dict:
@@ -70,22 +72,26 @@ def _tokens(obj: dict) -> Counter:
 
 def score_receipt(task: Task, response: str) -> tuple:
     gold = task.answer
+    fence = _FENCE.fullmatch(response.strip())
+    payload = fence[1] if fence else response
     try:
-        parsed = json.loads(response, object_pairs_hook=_unique, parse_constant=_invalid_constant)
-        json_valid = True
+        parsed = json.loads(payload, object_pairs_hook=_unique, parse_constant=_invalid_constant)
+        json_valid = fence is None  # Raw JSON compliance, independent of extraction.
     except (ValueError, RecursionError):
         parsed, json_valid = None, False
-    pred = parsed if isinstance(parsed, dict) else {}
+    object_parsed = isinstance(parsed, dict)
+    pred = parsed if object_parsed else {}
     expected, observed = _tokens(gold), _tokens(pred)
     tp = (expected & observed).total()
     nf, nt = observed.total(), expected.total()
-    reward = 2 * tp / (nf + nt) if nt + nf else float(isinstance(parsed, dict))
+    reward = 2 * tp / (nf + nt) if nt + nf else float(object_parsed)
     fields = {k: _normalize(gold.get(k)) == _normalize(pred.get(k))
               for k in HEADERS if _normalize(gold.get(k))}
     swapped = (fields.get("total_amount") is False and fields.get("tax_amount") is False
                and _normalize(pred.get("total_amount")) == _normalize(gold["tax_amount"])
                and _normalize(pred.get("tax_amount")) == _normalize(gold["total_amount"]))
-    details = {"json_valid": json_valid, "schema_valid": _schema_ok(pred), "field_correct": fields,
+    details = {"json_valid": json_valid, "fenced_json": fence is not None and object_parsed,
+               "schema_valid": _schema_ok(pred), "field_correct": fields,
                "matched": tp, "missing": nt - tp, "extra": nf - tp, "possible_total_tax_swap": swapped,
                "expected_items": len(_items(gold)), "predicted_items": len(_items(pred))}
-    return reward, response.strip() if isinstance(parsed, dict) else None, details
+    return reward, payload.strip() if object_parsed else None, details

@@ -252,6 +252,22 @@ Grade the deterministic group without a judge.
 python scripts/vlm_suite.py grade jobs/run-a --suite rules
 ```
 
+To rescore only the receipts from a saved job, run the following command.
+It keeps the original responses and previous verification, and makes the new
+verification current. Use the same verifier for both jobs in a comparison.
+
+```bash
+python scripts/vlm_suite.py grade jobs/run-a --suite rules -d jawildtext_receipt
+```
+
+The last line and the report's `receipt_summary` give the mean document F1
+alongside `strict_f1`, the original score requiring raw JSON. Both means count
+cut-off responses as zero. `scored` includes these zeros. `raw_json` counts
+responses that are valid JSON as returned. `fenced_objects` counts objects
+successfully decoded from a Markdown block. `schema_valid` counts decoded
+objects that follow the requested schema. Numeric fields can match reference
+strings for F1 even when they fail the string-or-null schema.
+
 For the eight general QA datasets, choose a judge explicitly. The following
 example sends questions, references and predictions to a paid API. Use it only
 when that route is appropriate. A supported local judge slug also works.
@@ -327,7 +343,12 @@ It measures sensitivity to presentation, which can include layout and resolution
 | `realworldqa_rule` | Whole-answer matching after limited case, punctuation and answer-wrapper normalization. |
 | `jawildtext_dense` | Judge only the final boxed answer. Invalid box scores zero. |
 | `jawildtext_handwriting` | Join text polygons in annotation order with newlines. Apply NFKC and normalize whitespace within lines. Score one minus character error rate, floored at zero. |
-| `jawildtext_receipt` | Strict JSON parsing. Score normalized nonempty field/value pairs as a multiset, including repeated item fields. Report mean document F1. Header accuracy uses references with each field present. |
+| `jawildtext_receipt` | Accept a JSON object either raw or in a single Markdown code block. Score normalized nonempty field/value pairs as a multiset, including repeated item fields. Report mean document F1. Header accuracy uses references with each field present. |
+
+The [reference receipt scorer](https://github.com/llm-jp/llm-jp-eval-mm/blob/677ebdd627d9fbb3ea87693f24cc4e6d97c4a799/src/eval_mm/metrics/jawildtext_receipt_kie_scorer.py)
+recognizes fenced JSON. This suite accepts a complete block with triple
+backticks on separate lines and an optional `json` label. Surrounding prose,
+multiple blocks, duplicate keys and invalid JSON still score zero.
 
 The [JaWildText protocol](https://llm-jp.github.io/jawildtext/evaluation.html)
 gives equal weight to the three scores. Receipt matching ignores item order and
