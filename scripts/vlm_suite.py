@@ -61,6 +61,10 @@ def generate(args, suite: dict) -> int:
         options.extend(["--model-arg", value])
     if args.limit is not None:
         options.extend(["-l", str(args.limit)])
+    if args.n_concurrent is not None:
+        options.extend(["-n", str(args.n_concurrent)])
+    if args.image_workers is not None:
+        options.extend(["--image-workers", str(args.image_workers)])
     if args.dry_run:
         options.append("--dry-run")
     return cli.main(["run", "-m", args.model, "--server", args.server, "--job-name", args.job_name,
@@ -265,6 +269,8 @@ def main(argv=None):
             p.add_argument("--server", required=True, help="path to the SEM server manifest")
             p.add_argument("--job-name", required=True)
             p.add_argument("--limit", type=positive)
+            p.add_argument("-n", "--n-concurrent", type=positive, help="concurrent generation trials (default 4)")
+            p.add_argument("--image-workers", type=positive, help="prepare file images ahead of requests (default off)")
             p.add_argument("--attempts", type=positive, default=1)
             p.add_argument("--max-tokens", type=positive, default=4096)
             p.add_argument("--dry-run", action="store_true")

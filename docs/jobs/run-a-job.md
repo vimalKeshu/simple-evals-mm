@@ -27,6 +27,7 @@ and generates nothing.
 | `--model-arg k=v`, `--dataset-arg dataset.k=v` | declared per preset / dataset (`sem models list`, the dataset's docstring) |
 | `-k N` | attempts per task (default: each dataset's own, most 3) |
 | `-n N` | concurrent trials (one pool over every dataset and attempt) |
+| `--image-workers N` | encode file images ahead of generation with the OpenAI chat or responses sampler (default 0, disabled) |
 | `-l N`, `-t ID`, `-i GLOB`, `-x GLOB` | a fixed sample of N tasks (the same in every job), task ids, include / exclude globs |
 | `--judge-model` | the judge of judge-verified datasets (default `openrouter/openai/gpt-6-luna`) |
 | `--judge-base-url` | API root for a [custom judge](regrade.md#custom-judges). Pass the exact model ID with `--judge-model`. |

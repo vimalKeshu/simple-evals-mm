@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Profile a single-GPU SEM VLM run. Standard library only, Python 3.10+.
 
-  python ~/vlm_profile.py report jobs/pilot
-  python ~/vlm_profile.py watch jobs/pilot --server jobs/_servers/model.json
-  python ~/vlm_profile.py generate --model ... --job-name pilot2 --server ... [other suite options]
+  python .local/vlm_profile.py report jobs/candidate --baseline jobs/reference
+  python .local/vlm_profile.py watch jobs/pilot --server jobs/_servers/model.json
+  python .local/vlm_profile.py generate --model ... --job-name pilot2 --server ... [other suite options]
 
 For generate, run from the checkout in the SEM environment. It starts the normal
 suite script unchanged. For watch, Ctrl-C stops only the monitor. Use a dedicated
@@ -15,6 +15,7 @@ towards the trial span. Per-trial agent timings cover the final attempt at a req
 """
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
@@ -202,9 +203,22 @@ def trial_rows(job):
                 a = rec.get("agent_result") or {}
                 traj = a.get("trajectory") or {}
                 extra = traj.get("extra") or {}
-                reasons = [(step.get("extra") or {}).get("finish_reason") for step in traj.get("steps", [])
-                           if step.get("source") == "agent" and not step.get("is_copied_context")]
+                turns = [step for step in traj.get("steps", [])
+                         if step.get("source") == "agent" and not step.get("is_copied_context")]
+                calls = [step.get("extra") or {} for step in turns]
+                reasons = [call.get("finish_reason") for call in calls]
+                inputs = [(step.get("source"), step.get("message")) for step in traj.get("steps", [])
+                          if step.get("source") != "agent" or step.get("is_copied_context")]
+                sent = [(c.get("sent_images"), c.get("seed"), c.get("max_tokens_sent")) for c in calls]
+                payload = [rec.get("task_checksum"), inputs, sent]
+                prepare = [c["request_prepare_seconds"] for c in calls if "request_prepare_seconds" in c]
                 yield {"dataset": path.parent.name, "start": datetime.fromisoformat(rec["started_at"]).timestamp(),
+                       "key": (path.parent.name, rec.get("attempt"), rec.get("task_name")),
+                       "request": hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).digest(),
+                       "answer": hashlib.sha256(json.dumps([step.get("message") for step in turns]).encode()).digest(),
+                       "image_prefetch_s": extra.get("image_prefetch_seconds"), "image_wait_s": extra.get("image_wait_seconds"),
+                       "request_prepare_s": sum(prepare) if prepare else None,
+                       "prompt_tokens": (a.get("usage") or {}).get("prompt_tokens"),
                        "end": datetime.fromisoformat(rec["finished_at"]).timestamp(),
                        "failed": bool(rec.get("exception_info")), "length": "length" in reasons,
                        "retries": extra.get("retries", 0), "duration_s": num(extra.get("duration_seconds")),
@@ -215,18 +229,77 @@ def trial_stats(rows):
     ok = [r for r in rows if not r["failed"]]
     span = max(r["end"] for r in rows) - min(r["start"] for r in rows)
     durations = [r["duration_s"] for r in ok]
-    return {"trials": len(rows), "failures": len(rows)-len(ok), "length_stops": sum(r["length"] for r in ok),
+    details = {}
+    for key in ("image_prefetch_s", "image_wait_s", "request_prepare_s", "prompt_tokens"):
+        values = [row[key] for row in ok if row.get(key) is not None]
+        if values:
+            details[key] = {"mean": round(mean(values), 5), "p95": pct(values, .95)}
+    return {**details, "trials": len(rows), "failures": len(rows)-len(ok), "length_stops": sum(r["length"] for r in ok),
             "retries": sum(r["retries"] for r in rows), "span_s": span,
             "success_per_s": round(len(ok)/span, 4) if span > 0 else None,
             "p50_agent_s": pct(durations, .50), "p95_agent_s": pct(durations, .95),
             "mean_output_tokens": round(mean(r["tokens"] for r in ok), 1) if ok else None}
 
 
-def report(job, folder, samples, launch=None, exit_time=None):
+def comparison(baseline, candidate, rows, target):
+    """Compare only completed, freshly generated runs with identical workloads."""
+    def read(job, trials):
+        plan = planned(job)
+        lock = json.loads((job / "lock.json").read_text())
+        cfg = json.loads((job / "config.json").read_text())
+        if not finished(job, plan) or len(lock["sessions"]) != 1:
+            raise ValueError("Comparison requires complete, single-session jobs")
+        for (name, attempt), count in plan.items():
+            path = job / name / f"trials_a{attempt}.jsonl"
+            meta = json.loads(path.with_suffix(".meta.json").read_text())
+            digest = hashlib.sha256()
+            with path.open("rb") as f:
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            if not meta["complete"] or meta["n_tasks"] != count or meta["sha256"] != digest.hexdigest():
+                raise ValueError("Incomplete or modified trial file")
+        by_key = {r["key"]: r for r in trials}
+        if len(by_key) != len(trials) or len(trials) != sum(plan.values()) or not trials:
+            raise ValueError("Comparison requires all trials, without duplicates or reused results")
+        config = {k: cfg.get(k) for k in ("model", "datasets", "preset", "effort", "model_args", "agent", "agent_args",
+                                         "temperature", "top_p", "top_k", "max_output_tokens", "n_attempts")}
+        config["request_body"] = lock["sampler"]["config"].get("request_body")
+        config["settings"] = {k: v.get("value") for k, v in lock["sampler"]["config"].get("settings", {}).items()}
+        manifest = lock.get("server", {}).get("manifest", {})
+        config["model_files"] = manifest.get("model")
+        config["chat_template"] = manifest.get("chat_template")
+        config["tasks"] = {k: d["tasks_sha256"] for k, d in lock["datasets"].items()}
+        stats = trial_stats(trials)
+        if stats["span_s"] <= 0 or not stats["success_per_s"]:
+            raise ValueError("No measurable generation throughput")
+        return config, by_key, stats
+
+    if baseline.resolve() == candidate.resolve():
+        raise ValueError("Choose a different baseline job")
+    before, old, a = read(baseline, list(trial_rows(baseline)))
+    after, new, b = read(candidate, rows)
+    if before != after or old.keys() != new.keys() or any(old[k]["request"] != new[k]["request"] for k in old):
+        raise ValueError("Model, settings, tasks or sent requests differ")
+    speedup = ((b["trials"] - b["failures"]) * a["span_s"]) / ((a["trials"] - a["failures"]) * b["span_s"])
+    result = {"speedup": round(speedup, 5), "baseline": a, "answers_changed": sum(old[k]["answer"] != new[k]["answer"] for k in old),
+              "counts_ok": b["failures"] <= a["failures"] and b["length_stops"] <= a["length_stops"]}
+    if target is not None:
+        result.update(target=target, target_met=speedup >= target and result["counts_ok"],
+                      target_success_per_s=round((a["trials"] - a["failures"]) * target / a["span_s"], 5))
+    return result
+
+
+def report(job, folder, samples, launch=None, exit_time=None, baseline=None, target=None):
     plan = planned(job)
     rows = list(trial_rows(job))
     summary = {"complete": finished(job, plan), "planned_trials": sum(plan.values()) or None,
                "samples": len(samples), "datasets": {}}
+    if plan:
+        sessions = json.loads((job / "lock.json").read_text()).get("sessions", [])
+        if sessions:
+            runtime = sessions[-1]["runtime"]
+            summary["n_concurrent"] = runtime.get("n_concurrent")
+            summary["image_workers"] = runtime.get("image_workers", 0)
     if launch is not None and exit_time is not None:
         summary["command_wall_s"] = round(exit_time-launch, 2)
     if rows:
@@ -257,14 +330,34 @@ def report(job, folder, samples, launch=None, exit_time=None):
                   f' {fmt(info["success_per_s"]):>6} {fmt(info["p50_agent_s"]):>7}'
                   f' {fmt(info["p95_agent_s"]):>7} {fmt(info["mean_output_tokens"]):>8}')
         print("OK/s uses the first-to-last trial span, including pauses. Dataset spans can overlap.")
+        for field in ("image_prefetch_s", "image_wait_s", "request_prepare_s"):
+            if field in summary["overall"]:
+                entry = summary["overall"][field]
+                print(f"{field} mean {entry['mean']:.4f}, p95 {entry['p95']:.4f}")
         if during:
             print("During observed generation:", len(during), "samples")
             print("  ".join(f"{k}={v['mean']}" for k, v in summary.items()
                             if isinstance(v, dict) and "mean" in v))
+            if "observed_preemptions" in summary:
+                print("Observed preemptions", summary["observed_preemptions"])
     else:
         warn("No completed, newly generated trials found. Check the job path and startup log.")
     if not summary["complete"]:
         warn("Partial job. Do not use this as a completed benchmark.")
+    if baseline is not None:
+        try:
+            result = summary["comparison"] = comparison(baseline, job, rows, target)
+            print(f"Generation {result['baseline']['success_per_s']:.4f} -> {summary['overall']['success_per_s']:.4f} OK/s. "
+                  f"Speedup {result['speedup']:.4f}x, answers changed {result['answers_changed']}. "
+                  "Grade both jobs to compare accuracy.")
+            if not result["counts_ok"]:
+                warn("Failures or length stops increased compared with the baseline.")
+            if target is not None:
+                print(f"Throughput target {target:g}x ({result['target_success_per_s']:.4f} OK/s)",
+                      "MET" if result["target_met"] else "MISSED")
+        except (KeyError, ValueError, OSError) as exc:
+            summary["comparison_error"] = str(exc)
+            warn(f"Comparison unavailable: {exc}")
     (folder / "summary.json").write_text(json.dumps(summary, indent=2, allow_nan=False)+"\n")
     print("Results:", folder, flush=True)
     return summary
@@ -273,18 +366,21 @@ def report(job, folder, samples, launch=None, exit_time=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     modes = parser.add_subparsers(dest="mode", required=True)
-    modes.add_parser("report", help="read saved SEM trials").add_argument("job", type=Path)
+    compare = argparse.ArgumentParser(add_help=False)
+    compare.add_argument("--baseline", type=Path, help="completed SEM job for a matched throughput comparison")
+    compare.add_argument("--target-speedup", type=float, help="required generation speedup over --baseline")
+    modes.add_parser("report", parents=[compare], help="read saved SEM trials").add_argument("job", type=Path)
     p = modes.add_parser("watch", help="attach without modifying or stopping the running job")
     p.add_argument("job", type=Path)
     p.add_argument("--server", help="SEM manifest (default http://<hostname>:8000)")
     p.add_argument("--gpu", type=int, default=0)
     p.add_argument("--pid", type=int, help="optional Linux evaluation client PID, not the vLLM PID")
-    p = modes.add_parser("generate", allow_abbrev=False,
+    p = modes.add_parser("generate", parents=[compare], allow_abbrev=False,
                          help="launch and time a new scripts/vlm_suite.py generate job")
     p.add_argument("--job-name", required=True)
     p.add_argument("--server", required=True)
     if sys.argv[1:2] == ["generate"]:
-        args, _ = parser.parse_known_args()
+        args, forwarded = parser.parse_known_args()
         job = Path("jobs") / args.job_name
         if not Path("scripts/vlm_suite.py").is_file():
             parser.error("Run from the simple-evals-mm checkout")
@@ -295,6 +391,11 @@ def main():
         job = args.job
     if args.mode == "report" and not (job / "config.json").is_file():
         parser.error("No config.json in this job directory")
+    if args.mode != "watch":
+        if args.target_speedup is not None and (not args.baseline or not math.isfinite(args.target_speedup) or args.target_speedup <= 0):
+            parser.error("--target-speedup requires a positive finite value and --baseline")
+        if args.baseline and not finished(args.baseline, planned(args.baseline)):
+            parser.error("Baseline job missing or incomplete")
     folder = Path.home() / "vlm-profiles" / (job.name + "-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
     folder.mkdir(parents=True, mode=0o700)
     samples, launch, exit_time, code = [], None, None, 0
@@ -302,7 +403,9 @@ def main():
         url = endpoint(args.server)
         if args.mode == "generate":
             launch = time.time()
-            child = subprocess.Popen([sys.executable, "scripts/vlm_suite.py", "generate", *sys.argv[2:]])
+            options = (["--job-name", args.job_name, "--server", args.server, *forwarded]
+                       if args.baseline else sys.argv[2:])
+            child = subprocess.Popen([sys.executable, "scripts/vlm_suite.py", "generate", *options])
             try:
                 samples = monitor(job, url, folder, 0, child.pid, child)
             finally:
@@ -313,7 +416,11 @@ def main():
             samples = monitor(job, url, folder, args.gpu, args.pid)
         else:
             print("Job already complete. Reporting stored trials only.")
-    report(job, folder, samples, launch, exit_time)
+    result = report(job, folder, samples, launch, exit_time, getattr(args, "baseline", None), getattr(args, "target_speedup", None))
+    if not code and "comparison_error" in result:
+        return 2
+    if not code and result.get("comparison", {}).get("target_met") is False:
+        return 3
     return code
 
 

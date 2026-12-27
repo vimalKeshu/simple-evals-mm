@@ -2,6 +2,7 @@
 
 import itertools
 import json
+import threading
 import zipfile
 
 import pytest
@@ -214,7 +215,8 @@ def test_generate_command(monkeypatch, provider):
             "efforts": ("none", "high"), "effort_field": "template_toggle", "effort_key": "enable_thinking",
             "sampling": {"presence_penalty": 0.5},
         })
-        options = ["--preset", "example", "--effort", "none", "--model-arg", "presence_penalty=0",
+        options = ["--preset", "example", "--effort", "none", "-n", "12", "--image-workers", "3",
+                   "--model-arg", "presence_penalty=0",
                    "--model-arg", "repetition_penalty=1.1"]
     else:
         monkeypatch.setitem(registry.PRESETS, model, {})
@@ -223,6 +225,7 @@ def test_generate_command(monkeypatch, provider):
         assert sources.is_cache_only()
         cfg = cli.build_config(cli.make_parser().parse_args(argv))
         assert cfg["generate_only"] and cfg["n_attempts"] == 1 and cfg["n_tasks"] == 2
+        assert (cfg["n_concurrent"], cfg["image_workers"]) == ((12, 3) if provider == "vllm" else (4, 0))
         assert cfg["datasets"] == list(suite.SUITES["all"])
         spec = runner.sampler_spec(cfg)
         assert spec.provider == provider and spec.sampling["temperature"] == 0
@@ -236,6 +239,44 @@ def test_generate_command(monkeypatch, provider):
     monkeypatch.setattr(cli, "main", inspect)
     assert suite.main(["generate", "--model", model, "--limit", "2", "--server", "s.json",
                        "--job-name", "smoke", *options]) == 0
+
+
+@pytest.mark.parametrize("args", [["--n-concurrent", "0"], ["--image-workers", "-1"]])
+def test_invalid_parallelism(args):
+    with pytest.raises(SystemExit):
+        suite.main(["generate", "--model", "vllm/example", "--server", "m.json", "--job-name", "test", *args])
+
+
+def test_prefetch_and_resume(tiny, job_env):
+    names = ["jmmmu_verified", "chartqa_relaxed"]
+    entries, paths = {}, []
+    for name in names:
+        ds = get_dataset(name)
+        tasks = ds.load()
+        entries[name] = {"revision": ds.revision, **datalock.digest(tasks, ds.file_fields)}
+        paths.extend(p.path for task in tasks for msg in ds.prompt(task) for p in msg.images)
+    datalock.write({"datasets": entries})
+    sampler = job_env["sampler"] = FakeSampler()
+    seen = []
+
+    def prepare(path):
+        assert threading.current_thread().name.startswith("image")
+        seen.append(path)
+
+    sampler.prefetch_image = prepare
+    args = ["-d", ",".join(names), "-k", "1", "--generate-only"]
+    assert job_env["run"](*args, "-n", "2", "--image-workers", "2") == 0
+    st = job_env["store"]()
+    assert sorted(seen) == sorted(paths)
+    assert st.read_lock()["sessions"][0]["runtime"]["image_workers"] == 2
+    for name in names:
+        for result in st.read_trials(name, 1):
+            assert result.trajectory.extra["image_wait_seconds"] >= 0
+            assert result.trajectory.extra["image_prefetch_seconds"] >= 0
+    assert not st.check()
+    # Runtime-only settings may change. A completed attempt should not be prefetched again.
+    assert job_env["run"](*args, "--image-workers", "1") == 0
+    assert len(sampler.calls) == 3 and sorted(seen) == sorted(paths)
 
 
 def test_cross_format_alignment():
@@ -267,7 +308,12 @@ def test_full_job_cycle(tiny, tmp_path, job_env, monkeypatch):
     datalock.write({"datasets": entries})
     for label, reply in (("base", "?"), ("new", "A")):
         job_env["sampler"] = FakeSampler(reply)
-        assert job_env["run"]("-d", ",".join(names), "-k", "1", "--generate-only", name=label) == 0
+        options = []
+        if label == "new":
+            from simple_evals_mm.samplers.openai_chat import OpenAIChatSampler
+            job_env["sampler"].prefetch_image = OpenAIChatSampler(job_env["sampler"].spec).prefetch_image
+            options = ["--image-workers", "4", "-n", "16"]
+        assert job_env["run"]("-d", ",".join(names), "-k", "1", "--generate-only", *options, name=label) == 0
         job = job_env["store"](label).dir
         n = len(job_env["sampler"].calls)
         assert n == 20

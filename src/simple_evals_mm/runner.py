@@ -22,7 +22,9 @@ import json
 import os
 import random
 import sys
+import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 
 from simple_evals_mm import checks, datalock, derive, errors, provenance
@@ -41,13 +43,13 @@ from simple_evals_mm.serving import manifest as server_mf
 # The server manifest's PATH and --from are runtime-only too: the manifest digest is compared through lock.json, and a
 # derived job's copies are already in its trial files.
 JUDGE_OPTIONS = ("judge_model", "judge_base_url", "judge_api_key_name")
-RUNTIME_ONLY = ("job_name", "jobs_dir", "n_concurrent", "retry", "generate_only", *JUDGE_OPTIONS, "allow_dirty",
+RUNTIME_ONLY = ("job_name", "jobs_dir", "n_concurrent", "image_workers", "retry", "generate_only", *JUDGE_OPTIONS, "allow_dirty",
                 "skip_preflight", "server", "from_job", "reuse_unchanged", "allow_data_mismatch", "request_timeout_s")
 RESUME_REFUSED = "job directory already exists and cannot be resumed with a different config"
 FROM_HINT = ("continue in a new job directory with `sem run --from JOB` (it reuses / regrades / reruns the stored trials "
              "per trial)")
 # runtime-only options recorded per session in lock.json `sessions`
-SESSION_OPTIONS = ("n_concurrent", "retry", *JUDGE_OPTIONS, "generate_only", "skip_preflight", "allow_dirty", "server",
+SESSION_OPTIONS = ("n_concurrent", "image_workers", "retry", *JUDGE_OPTIONS, "generate_only", "skip_preflight", "allow_dirty", "server",
                    "from_job", "reuse_unchanged", "allow_data_mismatch", "request_timeout_s")
 # Trials that mean the endpoint, not the task, failed: the circuit breaker counts endpoint_unavailable and
 # connection-level failures (refused, DNS, TLS; provider_failed with exception_info.connection). Rate limits, 5xx and
@@ -65,7 +67,7 @@ DEFAULTS: dict = {
     # attempts per dataset: None = each dataset's default_attempts; an int (-k) applies to every dataset; a dict
     # {dataset: n} (job config) sets some, the others keep their default. Resolved to {dataset: n} in config.json
     "n_attempts": None,
-    "n_concurrent": 4, "n_tasks": None, "task_ids": None, "include": None, "exclude": None,
+    "n_concurrent": 4, "image_workers": 0, "n_tasks": None, "task_ids": None, "include": None, "exclude": None,
     "preset": None, "effort": None, "max_output_tokens": None, "temperature": None, "top_p": None, "top_k": None, "provider": None,
     "quantization": None, "model_args": {}, "dataset_args": {}, "agent": "direct", "agent_args": {}, "env": None,
     "judge_model": registry.DEFAULT_JUDGE, "judge_base_url": None, "judge_api_key_name": None,
@@ -624,6 +626,31 @@ def _breaker(trial: TrialResult) -> bool:
     return info.get("cause") in BREAKER_CAUSES or bool(info.get("connection"))
 
 
+def _prefetch_images(job: Job, name: str, task) -> float:
+    """Warm file-backed images only. Do not render prompts, write trials or call the endpoint."""
+    start = time.perf_counter()
+    for key in job.datasets[name].file_fields:
+        if key not in ("image", "images"):
+            continue
+        value = task.data.get(key)
+        for path in value if isinstance(value, (list, tuple)) else (value,):
+            if isinstance(path, str) and path:
+                job.sampler.prefetch_image(path)
+    return time.perf_counter() - start
+
+
+def _run_prepared(job, name, attempt, task, ready):
+    # Wait inside the trial pool so a large image cannot block submission or result collection.
+    started = _now()
+    wait = time.perf_counter()
+    elapsed = ready.result()
+    waited = time.perf_counter() - wait
+    trial = _run_trial(job, name, attempt, task)
+    trial.started_at = started
+    trial.trajectory.extra.update(image_prefetch_seconds=round(elapsed, 6), image_wait_seconds=round(waited, 6))
+    return trial
+
+
 def run_trials(job: Job) -> None:
     """Every missing trial of every dataset and attempt over one pool of n_concurrent threads (submitted as slots free
     up). Circuit breaker: trials ending in endpoint_unavailable / provider_failed are held back while they come in a
@@ -661,14 +688,34 @@ def run_trials(job: Job) -> None:
             m = job.lock["datasets"][name]
             st.finalize_attempt(name, k, revision=m["revision"], task_ids_sha256=m["task_ids_sha256"], n_tasks=m["n_tasks"])
 
+    workers = job.cfg.get("image_workers", 0)
+    if workers and not callable(getattr(job.sampler, "prefetch_image", None)):
+        raise JobError("--image-workers requires a sampler supporting file image prefetch")
     pending = iter(todo)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=job.cfg["n_concurrent"]) as ex:
+    with contextlib.ExitStack() as stack:
+        ex = stack.enter_context(concurrent.futures.ThreadPoolExecutor(max_workers=job.cfg["n_concurrent"]))
+        ahead = deque()
+        if workers:
+            # Keep only two additional tasks per image worker ahead of the active trials.
+            images = concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix="image")
+            stack.callback(images.shutdown, wait=True, cancel_futures=True)
         running: dict = {}  # future -> dataset name
 
         def submit_next() -> None:
-            nxt = next(pending, None)
-            if nxt is not None:
-                running[ex.submit(_run_trial, job, *nxt)] = nxt[0]
+            if not workers:
+                nxt = next(pending, None)
+                if nxt is not None:
+                    running[ex.submit(_run_trial, job, *nxt)] = nxt[0]
+                return
+            while len(ahead) <= 2 * workers:
+                item = next(pending, None)
+                if item is None:
+                    break
+                name, _, task = item
+                ahead.append((item, images.submit(_prefetch_images, job, name, task)))
+            if ahead:
+                nxt, ready = ahead.popleft()
+                running[ex.submit(_run_prepared, job, *nxt, ready)] = nxt[0]
 
         for _ in range(job.cfg["n_concurrent"]):
             submit_next()

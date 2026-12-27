@@ -87,6 +87,7 @@ def _run_parser(sub) -> None:
     a("-k", "--n-attempts", type=int, help="attempts of every dataset (default: each dataset's own, e.g. aime26 10, "
                                             "ifbench 5, the others 3)")
     a("-n", "--n-concurrent", type=int, help="concurrent trials (one thread pool for every dataset and attempt)")
+    a("--image-workers", type=int, help="background workers for file image encoding in Chat Completions (default 0)")
     a("-r", "--max-retries", type=int, help="retries of a trial / judge call with a transient failure")
     a("-l", "--n-tasks", type=int, help="tasks per dataset (seeded sample, the same in every job)")
     a("-t", "--task", dest="task_ids", action="append", help="task id (repeatable or comma-separated)")
@@ -152,7 +153,7 @@ def build_config(args) -> dict:
         if "retry" in y:
             y["retry"] = {**cfg["retry"], **(y["retry"] or {})}
         cfg.update(y)
-    cli = {k: getattr(args, k) for k in ("model", "datasets", "job_name", "n_attempts", "n_concurrent",
+    cli = {k: getattr(args, k) for k in ("model", "datasets", "job_name", "n_attempts", "n_concurrent", "image_workers",
                                          "n_tasks", "include", "exclude", "preset", "effort", "max_output_tokens", "temperature",
                                          "top_p", "top_k", "provider", "quantization", "agent", "env", *runner.JUDGE_OPTIONS,
                                          "generate_only", "api_key_name", "api_format", "jobs_dir", "allow_dirty",
@@ -169,6 +170,9 @@ def build_config(args) -> dict:
     if args.agent_arg:
         cli["agent_args"] = {**cfg["agent_args"], **_kv(args.agent_arg)}
     cfg.update({k: v for k, v in cli.items() if v is not None})
+    for field, minimum in (("n_concurrent", 1), ("image_workers", 0)):
+        if type(cfg[field]) is not int or cfg[field] < minimum:
+            raise SystemExit(f"{field} must be an integer >= {minimum}")
     model = args.judge_model if args.judge_model is not None else y.get("judge_model")
     compatible_judge.validate(model, cfg["judge_base_url"], cfg["judge_api_key_name"])
     if cfg.get("env"):

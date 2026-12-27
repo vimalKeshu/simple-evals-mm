@@ -563,6 +563,10 @@ class OpenAIChatSampler(Sampler):
         return {**super().config(), "request_body": self.request_body()}
 
     # ------------------------------------------------------------------ messages
+    def prefetch_image(self, path: str) -> None:
+        """Populate the same bounded PNG cache used by the request encoder."""
+        _encode_file(path, self.spec.max_image_px, self.spec.max_image_b64_mb)
+
     def _image_part(self, p: Image) -> dict:
         s = self.spec
         if p.path is not None:
@@ -637,6 +641,7 @@ class OpenAIChatSampler(Sampler):
 
         s = self.spec
         self.ensure_prepared()
+        prepare_start = time.perf_counter()
         api_messages = self.to_api_messages(messages)
         body = self.request_body()
         if tools:
@@ -647,6 +652,7 @@ class OpenAIChatSampler(Sampler):
         while s.max_request_mb and self._payload_bytes(api_messages) > s.max_request_mb * 1e6 and shrinks < 8:
             api_messages = self._shrink_images(api_messages, 0.8)
             shrinks += 1
+        prepare_seconds = time.perf_counter() - prepare_start
         served = self.served
         # the context-overflow refit: served engines and OpenRouter (whose endpoints may default max_tokens to the context)
         refit = served or s.provider == "openrouter"
@@ -735,6 +741,8 @@ class OpenAIChatSampler(Sampler):
                     r = self._parse(resp)
                     r.extra = {"sent_images": self._sent_images(api_messages), "max_tokens_sent": body[s.max_tokens_field],
                                "seed": body.get("seed"), "response_id": getattr(resp, "id", None)}
+                    if r.extra["sent_images"]:
+                        r.extra["request_prepare_seconds"] = round(prepare_seconds, 6)
                     return r
             if served and refused_conn:
                 stopped = manifest_stopped(self.server_manifest_path)

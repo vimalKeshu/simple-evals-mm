@@ -7,6 +7,10 @@ version does not decide whether two results are comparable: `sem jobs compare` d
 
 ## Unreleased
 
+- The VLM suite accepts `--n-concurrent` and `--image-workers` for overlapping image
+  preparation and generation. The profiler compares throughput on matching jobs and
+  reports changes in answers, request failures and length stops.
+
 - Inspect and restore reviewed Stockmark PDFs offline with `scripts/stockmark_recovery.py`.
   The VLM suite accepts `--slides skip` to defer the slide dataset and `-d` at every step
   to run selected datasets separately. The default still requires all 220 Stockmark questions.

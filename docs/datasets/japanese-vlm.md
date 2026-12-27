@@ -201,6 +201,49 @@ image order, the rendered template and truncation before a full run. Use
 the same command. For comparisons, use the same data selection and budget
 with a different job name and the corresponding server manifest.
 
+### Profile throughput
+
+Use `-n` or `--n-concurrent` to set the number of concurrent trials (default 4).
+The server controls its own batch size. Use `--image-workers` to warm the
+existing in-memory PNG cache in parallel with inference. It is off by default.
+Workers process declared `image` and `images` files, with up to two additional
+tasks queued per worker beyond the active trials. Each worker may decode a
+large document at full resolution. Lower the worker count if host memory is
+tight. Both settings are recorded per session. Neither changes image resizing,
+the PNG encoder, the prompts or decoding settings.
+
+For example, compare a new job with the two-question sample above. Use matching
+model options, datasets, slide selection, sample size and cache conditions. Use
+a dedicated server so its counters reflect only this job.
+
+```bash
+python .local/vlm_profile.py generate --model "$MODEL" --limit 2 \
+    --server jobs/_servers/model.json --job-name run-b \
+    --n-concurrent 16 --image-workers 4 --baseline jobs/run-a
+```
+
+The profiler saves samples and a summary under `~/vlm-profiles/`. The generation
+rate divides successful trials by the first-to-last trial span, including
+image waits. Startup is reported separately. Timing fields include background
+encoding (`image_prefetch_s`), time spent waiting for it (`image_wait_s`) and
+foreground Chat Completions request preparation (`request_prepare_s`).
+These intervals overlap. Per-dataset summaries include prompt token counts.
+
+To compare completed jobs without another generation pass, use the following.
+
+```bash
+python .local/vlm_profile.py report jobs/run-b --baseline jobs/run-a
+```
+
+Comparisons require complete single-session jobs with intact trial files, no
+reused trials, and matching tasks, model files, templates, sampling options
+and sent inputs. Server scheduling flags may differ. Add `--target-speedup N`
+to either command to test a positive throughput multiplier. Exit code 3 means
+the target was missed or failures or length stops increased. Exit code 2
+indicates an invalid comparison or usage error. A failed generator retains
+its own exit code. Review changed answers and grade both jobs separately
+before accepting a configuration.
+
 ## Grade each job
 
 Grade the deterministic group without a judge.

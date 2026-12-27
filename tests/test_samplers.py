@@ -1155,6 +1155,15 @@ def test_chat_records_sent_images_seed_and_max_tokens(clean_env, endpoints, png,
                     model_args={"max_request_mb": 0.2})
     sent = r.extra["sent_images"][0]
     assert sent["width"] < 600 and sent["media_type"] == "image/png" and len(sent["sha256"]) == 64  # shrunk to fit
+    assert r.extra["request_prepare_seconds"] >= 0
+    openai_chat._encode_file.cache_clear()
+    s.prefetch_image(str(big))
+    recached = Recorder(_chat_reply())
+    s._client = recached
+    warm = s([user(Image(path=str(big)), "q")])
+    assert openai_chat._encode_file.cache_info().hits == 1
+    assert recached.calls[-1]["messages"] == kw["messages"]
+    assert warm.extra["sent_images"] == [sent]
     assert (r.extra["seed"], r.extra["max_tokens_sent"], r.extra["response_id"]) == (None, 128000, "x")
     assert "seed" not in kw["extra_body"]
     rec = Recorder(_chat_reply())
